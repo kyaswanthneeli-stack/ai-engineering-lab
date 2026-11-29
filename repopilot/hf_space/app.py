@@ -194,6 +194,49 @@ def verify_access_token(headers, expected_token: str | None = None) -> bool:
     return bool(provided) and hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
 
 
+_GITHUB_ERROR_MESSAGES = {
+    "Bad credentials",
+    "Not Found",
+    "Resource not accessible by personal access token",
+    "Resource not accessible by integration",
+    "Validation Failed",
+    "Workflow does not have 'workflow_dispatch' trigger",
+}
+
+
+class GitHubRequestError(RuntimeError):
+    """Safe diagnostic for an HTTP failure in a known GitHub operation."""
+
+    def __init__(self, operation: str, error: urllib.error.HTTPError):
+        self.operation = operation
+        self.status_code = error.code
+        self.request_id = (error.headers or {}).get("X-GitHub-Request-Id", "")
+        if not re.fullmatch(r"[0-9A-Fa-f:]{1,96}", self.request_id):
+            self.request_id = ""
+        message = ""
+        try:
+            payload = json.loads(error.read(4096))
+            if isinstance(payload, dict) and isinstance(payload.get("message"), str):
+                candidate = payload["message"]
+                if candidate in _GITHUB_ERROR_MESSAGES:
+                    message = candidate
+                elif candidate.startswith("API rate limit exceeded"):
+                    message = "API rate limit exceeded"
+        except (ValueError, OSError):
+            pass
+        finally:
+            error.close()
+        details = f"GitHub {operation} failed (HTTP {self.status_code})"
+        super().__init__(f"{details}. {message}." if message else f"{details}.")
+
+
+def _open_github(client, request, *, operation: str, timeout: int):
+    try:
+        return client.open(request, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        raise GitHubRequestError(operation, exc) from None
+
+
 def resolve_issue_and_base_sha(
     owner: str,
     repo: str,
@@ -214,7 +257,7 @@ def resolve_issue_and_base_sha(
         headers=base_headers,
         method="GET",
     )
-    with client.open(issue_req, timeout=12) as resp:
+    with _open_github(client, issue_req, operation="issue_lookup", timeout=12) as resp:
         issue_raw = resp.read(150_001)
     if len(issue_raw) > 150_000:
         raise ValueError("Issue payload exceeded 150 KB")
@@ -228,7 +271,7 @@ def resolve_issue_and_base_sha(
         headers=base_headers,
         method="GET",
     )
-    with client.open(repo_req, timeout=12) as resp:
+    with _open_github(client, repo_req, operation="repository_lookup", timeout=12) as resp:
         repo_data = json.loads(resp.read(100_000).decode("utf-8"))
     branch = str(repo_data.get("default_branch") or "main")
 
@@ -237,7 +280,7 @@ def resolve_issue_and_base_sha(
         headers=base_headers,
         method="GET",
     )
-    with client.open(ref_req, timeout=12) as resp:
+    with _open_github(client, ref_req, operation="branch_lookup", timeout=12) as resp:
         ref_data = json.loads(resp.read(50_000).decode("utf-8"))
     sha = str(ref_data["object"]["sha"])
     if not _SHA_RE.match(sha):
@@ -286,7 +329,7 @@ def dispatch_remote_verification(
         method="POST",
     )
     client = opener or build_safe_opener()
-    with client.open(req, timeout=15) as resp:
+    with _open_github(client, req, operation="workflow_dispatch", timeout=15) as resp:
         if resp.status in (200, 201, 204):
             return True, f"https://github.com/{runner_repo}/actions/workflows/{workflow}"
     raise RuntimeError("GitHub Actions dispatch failed")
@@ -338,7 +381,7 @@ def poll_and_fetch_result(
             headers=headers,
             method="GET",
         )
-        with client.open(runs_req, timeout=15) as resp:
+        with _open_github(client, runs_req, operation="workflow_runs", timeout=15) as resp:
             runs_data = json.loads(resp.read(500_000).decode("utf-8"))
 
         for run in runs_data.get("workflow_runs", []):
@@ -350,7 +393,7 @@ def poll_and_fetch_result(
                 headers=headers,
                 method="GET",
             )
-            with client.open(arts_req, timeout=15) as aresp:
+            with _open_github(client, arts_req, operation="workflow_artifacts", timeout=15) as aresp:
                 arts_data = json.loads(aresp.read(200_000).decode("utf-8"))
             matching = [a for a in arts_data.get("artifacts", []) if a.get("name") == artifact_name]
             if run.get("status") == "completed":
@@ -365,7 +408,7 @@ def poll_and_fetch_result(
                     raise ValueError("Invalid artifact id")
                 dl_url = f"https://api.github.com/repos/{runner_repo}/actions/artifacts/{artifact_id}/zip"
                 dl_req = urllib.request.Request(dl_url, headers=headers, method="GET")
-                with dl_client.open(dl_req, timeout=30) as zresp:
+                with _open_github(dl_client, dl_req, operation="artifact_download", timeout=30) as zresp:
                     zip_bytes = zresp.read(2_000_001)
                 if len(zip_bytes) > 2_000_000:
                     raise ValueError("Verification artifact exceeded 2 MB cap")
@@ -655,6 +698,17 @@ def make_handler(
                             "summary": redact_secrets(str(after.get("output") or ""))[:600],
                         },
                     )
+                except GitHubRequestError as exc:
+                    print(json.dumps({
+                        "event": "github_request_failed",
+                        "job_id": job_id,
+                        "operation": exc.operation,
+                        "status_code": exc.status_code,
+                        "github_request_id": exc.request_id,
+                        "diagnostic": str(exc),
+                    }), file=sys.stderr, flush=True)
+                    store.update(job_id, status="failed", stage="error", progress=100,
+                                 failed_stage=exc.operation, error=str(exc))
                 except Exception as exc:
                     store.update(
                         job_id,
