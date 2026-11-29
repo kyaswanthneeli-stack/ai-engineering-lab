@@ -117,6 +117,24 @@ class TestHuggingFaceSpace(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, dict(exc.headers), exc.read().decode("utf-8")
 
+    def test_github_http_failure_exposes_only_allowlisted_diagnostics(self):
+        allowed = b'{"message":"Bad credentials"}'
+        unsafe = b'{"message":"untrusted upstream details and secret"}'
+        for payload, expected in ((allowed, "Bad credentials."), (unsafe, "")):
+            with self.subTest(payload=payload):
+                error = urllib.error.HTTPError(
+                    "https://api.github.com/example", 401, "raw secret reason",
+                    {"X-GitHub-Request-Id": "AB12:C34"}, io.BytesIO(payload),
+                )
+                opener = unittest.mock.Mock()
+                opener.open.side_effect = error
+                with self.assertRaises(hf_app.GitHubRequestError) as observed:
+                    hf_app.resolve_issue_and_base_sha("org", "repo", 1, opener=opener)
+                self.assertEqual(observed.exception.operation, "issue_lookup")
+                self.assertEqual(observed.exception.request_id, "AB12:C34")
+                self.assertEqual(str(observed.exception),
+                                 f"GitHub issue_lookup failed (HTTP 401). {expected}".rstrip())
+
     def test_download_redirect_never_forwards_github_authorization(self):
         req = urllib.request.Request("https://api.github.com/fixture", headers={"Authorization": "Bearer test"})
         redirect = hf_app._ArtifactRedirect().redirect_request(
