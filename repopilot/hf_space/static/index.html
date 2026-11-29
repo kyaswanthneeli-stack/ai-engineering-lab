@@ -120,10 +120,31 @@
       return h;
     }
 
+    function showError(message) {
+      el('error-text').hidden = false;
+      el('error-text').textContent = message;
+    }
+
+    function requestFailed(message) {
+      showError(message);
+      el('status-text').textContent = 'unavailable';
+      el('stage-text').textContent = 'request failed';
+      el('submit-btn').disabled = false;
+    }
+
     async function pollJob(jobId) {
-      const res = await fetch(`/api/jobs/${jobId}`, { headers: authHeaders() });
-      if (!res.ok) return;
-      const job = await res.json();
+      let job;
+      try {
+        const res = await fetch(`/api/jobs/${jobId}`, { headers: authHeaders() });
+        if (!res.ok) {
+          requestFailed(`Unable to read repair status (HTTP ${res.status}).`);
+          return;
+        }
+        job = await res.json();
+      } catch {
+        requestFailed('Unable to read repair status. Check your connection.');
+        return;
+      }
       el('status-text').textContent = job.status;
       el('stage-text').textContent = job.stage;
       el('progress-fill').style.width = `${job.progress || 0}%`;
@@ -135,10 +156,7 @@
         link.href = `https://github.com/kyaswanthneeli-stack/ai-engineering-lab/actions/runs/${job.workflow_run_id}`;
         link.hidden = false;
       }
-      if (job.error) {
-        el('error-text').hidden = false;
-        el('error-text').textContent = job.error;
-      }
+      if (job.error) showError(job.error);
       if (job.status === 'completed' || job.status === 'failed') {
         el('submit-btn').disabled = false;
         el('dl-md').disabled = false;
@@ -154,19 +172,33 @@
       el('error-text').hidden = true;
       el('status-card').hidden = false;
       el('workflow-link').hidden = true;
+      el('dl-md').disabled = true;
+      el('dl-json').disabled = true;
+      el('status-text').textContent = 'submitting';
+      el('stage-text').textContent = 'waiting for server';
+      el('progress-fill').style.width = '0%';
+      el('before-text').textContent = '—';
+      el('after-text').textContent = '—';
+      el('patch-preview').textContent = '# Waiting for remote GitHub Actions worker...';
+      activeJobId = null;
+      activeJobToken = null;
       activeAccessToken = el('access-token').value.trim();
       const headers = { 'Content-Type': 'application/json' };
       if (activeAccessToken) headers['X-RepoPilot-Token'] = activeAccessToken;
-      const res = await fetch('/api/jobs', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ issue_url: el('issue-url').value.trim() }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        el('error-text').hidden = false;
-        el('error-text').textContent = data.error || 'Submission failed';
-        el('submit-btn').disabled = false;
+      let data;
+      try {
+        const res = await fetch('/api/jobs', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ issue_url: el('issue-url').value.trim() }),
+        });
+        data = await res.json();
+        if (!res.ok) {
+          requestFailed(data.error || `Submission failed (HTTP ${res.status}).`);
+          return;
+        }
+      } catch {
+        requestFailed('Unable to confirm the repair submission. Check your connection.');
         return;
       }
       activeJobId = data.job_id;
