@@ -202,3 +202,7 @@ For an accurate 90-second recording and LinkedIn Featured description, open the 
 GitHub Actions produces an artifact named `repopilot-verification-fixture` containing an offline HTML dashboard, verification JSON and an explicitly labeled reference-fixture benchmark report. A real model response or PR appears only after an independently verifiable run.
 
 This project is deliberately distinct from browser simulations. Real provider inference and Docker verification have been demonstrated for a seeded issue and a **controlled two-file invoice issue** subsequently reviewed and merged as PR #10. The [v10 evaluation](benchmarks/README.md) resolved one of four submissions from twelve attempts.
+
+### Hosted calculator verification
+
+Open the [operator dashboard](https://repopilot-cloud-93yw.onrender.com/) or follow the [public walkthrough](https://kyaswanthneeli-stack.github.io/ai-engineering-lab/repopilot/recruiter-demo.html). The [architecture](docs/ARCHITECTURE.md#hosted-calculator-verification) describes the execution and authorization boundaries.

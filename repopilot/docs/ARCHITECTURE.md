@@ -147,3 +147,9 @@ existing offline, nonroot, read-only, capability, PID, memory and CPU limits,
 with only bounded temporary Matplotlib configuration writes. Both new features
 default to off. Their replay workflow compares identical issue-text hashes,
 source pins and preserved proposals, without a model or official evaluator.
+
+## Hosted calculator verification
+
+The [Render dashboard](https://repopilot-cloud-93yw.onrender.com/) requires an operator token to start a repair. It pins the source commit, dispatches the calculator workflow on GitHub Actions, and retrieves the result artifact for that job. The worker runs the model and restricted Docker tests. The hosted service reports the baseline, reproduction and patched results and the proposed diff. Review of the patch remains an operator decision.
+
+On November 30, 2026, the live health endpoint reported operator authentication enabled, GitHub Actions configured, and remote-only execution. The stable release also requires a verified hosted job with a matching Actions artifact.
