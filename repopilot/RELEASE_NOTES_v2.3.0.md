@@ -23,3 +23,25 @@ Stable promotion requires an authenticated repair through the intended
 production host, matching retained GitHub Actions evidence, and a clean
 installation of the final distribution. The current published stable
 release is [v2.2.0](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/releases/tag/v2.2.0).
+
+## Verified cloud acceptance run
+
+On December 4, 2026, Chromium submitted issue #3 through the operator UI
+running on GitHub Actions. The worker pinned the original invoice fixture to
+`a5fe9d8ce292d1283ee12dea9e8f950861004e7c`. The first Qwen2.5-Coder 7B
+candidate failed two assertions. The second attempt kept its checkout edit
+and model-generated reproduction while revising the pricing function.
+The final patch changed `checkout.py` and `pricing.py`. Restricted Docker
+recorded a passing one-test baseline, three failing assertions across five
+tests before the patch, and five passing tests afterward. The separately
+authored invoice suite passed all seven tests on the same patch.
+
+[Browser run and report download](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/actions/runs/47335271400/artifacts/15842190702) ·
+[Dispatched worker](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/actions/runs/47335455199) ·
+[Markdown report](evidence/v2.3-hosted-invoice.md) ·
+[Exact browser JSON](evidence/v2.3-hosted-invoice.json) ·
+[Candidate distribution](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/actions/runs/47335271262/artifacts/15840922950)
+
+The downloaded browser report matched the worker result and patch SHA-256.
+The packaged runtime is commit `b9076cf308570e2e201d648540148732d7e1756d`.
+Production hosting remains a separate release gate.
