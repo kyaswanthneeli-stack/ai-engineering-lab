@@ -95,6 +95,28 @@ class Tests(unittest.TestCase):
             result=execute(root,IssueSpec.from_dict(RAW),Path(t,"result.json"),runner=runner)
             self.assertEqual(result["outcome"],"verified_in_sandbox")
             self.assertEqual(len(calls),3)
+    def test_patch_timeout_retains_baseline_and_reproduction(self):
+        from unittest.mock import patch
+        baseline = "test_ok (test_existing.TestExisting.test_ok) ... ok\nRan 1 test in 0.001s\nOK"
+        before = ("test_ok (test_existing.TestExisting.test_ok) ... ok\n"
+                  "test_zero (test_reproduction.TestDivide.test_zero) ... FAIL\n"
+                  "FAIL: test_zero (test_reproduction.TestDivide.test_zero)\n"
+                  "AssertionError: ZeroDivisionError not raised\nRan 2 tests in 0.001s\nFAILED (failures=1)")
+        results = iter([RunResult(0, 1, baseline), RunResult(1, 1, before)])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "source"
+            root.mkdir()
+            (root / "calculator.py").write_text("def divide(a, b): return 0\n")
+            output = Path(directory) / "report.json"
+            with patch("repopilot.engine.apply_patch", side_effect=subprocess.TimeoutExpired(["git", "apply"], 10)):
+                with self.assertRaisesRegex(VerificationError, "Git timed out"):
+                    execute(root, IssueSpec.from_dict(RAW), output, runner=lambda *a, **kw: next(results))
+            report = json.loads(output.read_text())
+            self.assertEqual(report["failed_stage"], "patch_application")
+            self.assertEqual(report["failure_category"], "setup")
+            self.assertEqual(report["baseline"]["output"], baseline)
+            self.assertEqual(report["before"]["output"], before)
+
     def test_verify_rejects_false_repro(self):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t,"repo");root.mkdir()
