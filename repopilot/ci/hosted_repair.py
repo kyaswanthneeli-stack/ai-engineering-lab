@@ -1,21 +1,22 @@
 """Run one allowlisted issue and package report evidence for the hosted UI."""
+import ast
 from dataclasses import replace
 from functools import partial
 import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 
-from repopilot.benchmark_planner import propose_benchmark
 from repopilot.checkout import pinned_checkout
 from repopilot.checkout_scope import resolve_repo_subdir
+from repopilot.edit_plan import canonical_patch
 from repopilot.engine import execute, VerificationError
 from repopilot.github_issue import fetch_public_issue
 from repopilot.hosted_cases import CASE_SUBDIRS, RUNNER_REPO
 from repopilot.pipeline import run_issue
+from repopilot.planner import request_model_json
 from repopilot.pr import patch_targets
 from repopilot.security import redact_secrets, redact_secrets_recursive
 from repopilot.spec import IssueSpec
@@ -53,39 +54,49 @@ def read_issue(url: str, issue: int, feedback: str) -> dict:
 
 
 def revise_invoice(previous: dict, repo: Path, issue: str, model: str, url: str, token: str | None):
-    """Generate one checked edit per module while keeping the original reproduction."""
+    """Request function bodies while keeping diff construction and tests deterministic."""
     spec = IssueSpec.from_dict(previous)
     tasks = {
-        "pricing.py": (
-            "Change only taxable_subtotal. Store the input iterator's values before checking for "
-            "negative prices. Check and sum the saved values. Round the computed sum with "
-            "round_money before returning it. Keep the current function signature."
-        ),
-        "checkout.py": (
-            "Change only invoice_total. Keep the current subtotal and tax calculations. "
-            "Round their combined value with the existing round_money helper before returning it."
-        ),
+        "pricing.py": ("taxable_subtotal",
+                       "Save the values from the input iterable before traversing it again. "
+                       "Check the saved prices and raise ValueError for any negative price. "
+                       "Sum the saved prices and round the sum with round_money before returning."),
+        "checkout.py": ("invoice_total",
+                        "Keep the subtotal and tax calculations. Round their combined value "
+                        "with round_money before returning it."),
     }
-    patches = []
-    metadata = []
-    with tempfile.TemporaryDirectory(prefix="repopilot-invoice-revise-") as directory:
-        for name, task in tasks.items():
-            scope = Path(directory) / Path(name).stem
-            scope.mkdir()
-            shutil.copyfile(repo / name, scope / name)
-            candidate, details = propose_benchmark(
-                scope, f"Only edit {name}. {task}\n\nRelevant report context:\n{issue[-850:]}",
-                model, url, token,
-            )
-            if patch_targets(candidate.patch) != [name]:
-                raise ValueError(f"Model did not return a scoped patch for {name}")
-            patches.append(candidate.patch)
-            metadata.append(details)
-    combined = "".join(patches)
-    if set(combined.split("diff --git ")) == set(spec.patch.split("diff --git ")):
+    edits, usage = [], []
+    for name, (function, task) in tasks.items():
+        source = (repo / name).read_text(encoding="utf-8")
+        original = next(node for node in ast.parse(source).body
+                        if isinstance(node, ast.FunctionDef) and node.name == function)
+        response = request_model_json(
+            url, model, token,
+            'Return JSON with exactly one key, "replacement", containing a complete Python '
+            'function definition as a string. Preserve the name and arguments. '
+            'Use the specified behavior. Include no surrounding code or markdown.',
+            f"Change {function} in {name}. {task}\n\n"
+            f"Original module:\n{source}\n\nRecorded failure:\n{issue[-850:]}",
+        )
+        try:
+            data = json.loads(response["choices"][0]["message"]["content"])
+            if set(data) != {"replacement"} or not isinstance(data["replacement"], str):
+                raise ValueError("Expected a replacement function")
+            replacement = data["replacement"].strip()
+            nodes = ast.parse(replacement).body
+            if (len(nodes) != 1 or not isinstance(nodes[0], ast.FunctionDef)
+                    or nodes[0].name != function or nodes[0].decorator_list
+                    or ast.dump(nodes[0].args) != ast.dump(original.args)):
+                raise ValueError("Replacement must preserve the original function signature")
+        except (IndexError, KeyError, TypeError, SyntaxError, ValueError) as exc:
+            raise ValueError(f"Invalid model function replacement for {name}: {type(exc).__name__}") from exc
+        edits.append({"path": name, "old": ast.get_source_segment(source, original), "new": replacement})
+        usage.append(response.get("usage", {}))
+    combined = canonical_patch(repo, edits, allowed_files=set(tasks))
+    if combined == spec.patch:
         raise ValueError("Model repeated the rejected invoice patch")
     return replace(spec, patch=combined), {
-        "model": model, "context_files": list(tasks), "module_proposals": metadata,
+        "model": model, "context_files": list(tasks), "provider_reported_usage_by_attempt": usage,
         "reproduction_reused": True, "guided_invoice_revision": True,
     }
 

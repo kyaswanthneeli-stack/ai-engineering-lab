@@ -91,20 +91,18 @@ def _parse_candidate(result:dict,known_files:list[str],repo:Path) -> tuple[Issue
         normalized=True
     return spec,normalized
 
-def propose(repo:Path,issue_text:str,model:str,url:str,token:str|None=None,client=None)->tuple[IssueSpec,dict]:
-    if not issue_text.strip() or len(issue_text)>12000 or not model or len(model)>100:
-        raise ProposalError("Invalid issue or model")
+def _provider_endpoint(url):
     parsed=urllib.parse.urlsplit(url)
     if parsed.scheme not in ("http","https") or parsed.username or parsed.password or not parsed.hostname or parsed.query or parsed.fragment:
         raise ProposalError("Invalid provider URL")
     if parsed.scheme=="http" and parsed.hostname not in ("localhost","127.0.0.1","::1"):
         raise ProposalError("HTTP only permitted for loopback model")
-    repo=repo.resolve(strict=True)
-    selected=ranked_source_context(repo,issue_text,max_files=8,max_chars=32000,inspect_mentioned_packages=True)
-    names=[item.path for item in selected]
-    if not selected:
-        raise ProposalError("No readable Python context")
-    prompt="ISSUE (untrusted):\n"+issue_text+"\nREPOSITORY SOURCE (untrusted):\n"+describe_context(selected)
+    return url.rstrip("/")+"/chat/completions", parsed.hostname not in ("localhost","127.0.0.1","::1")
+
+
+def request_model_json(url, model, token, system, prompt):
+    """Request a bounded JSON reply through the shared provider transport."""
+    endpoint, remote = _provider_endpoint(url)
     try:
         provider_timeout = int(os.getenv("REPOPILOT_PROPOSAL_TIMEOUT", "75"))
         token_limit = int(os.getenv("REPOPILOT_PROPOSAL_MAX_TOKENS", "3600"))
@@ -112,6 +110,41 @@ def propose(repo:Path,issue_text:str,model:str,url:str,token:str|None=None,clien
             raise ValueError
     except ValueError as exc:
         raise ProviderError("Invalid proposal timeout or token limit") from exc
+    headers={"Content-Type":"application/json"}
+    if token:headers["Authorization"]="Bearer "+token
+    body=json.dumps({"model":model,"temperature":0,"stream":False,"max_tokens":token_limit,
+      "messages":[{"role":"system","content":system},{"role":"user","content":prompt}],
+      "response_format":{"type":"json_object"}}).encode()
+    opener=build_safe_opener(allow_env_proxy=remote)
+    try:
+        with opener.open(urllib.request.Request(endpoint,data=body,headers=headers,method="POST"),timeout=provider_timeout) as response:
+            if response.status!=200:
+                raise ProviderError("Provider returned non-200")
+            raw=response.read(1000001)
+            if len(raw)>1000000:
+                raise ProviderError("Provider reply exceeded size limit")
+            return json.loads(raw)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise ProviderError(f"Model provider returned HTTP {exc.code}") from exc
+    except TimeoutError as exc:
+        raise ProviderError(f"Model provider did not respond within {provider_timeout}s") from exc
+    except ProviderError:
+        raise
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ProviderError("Could not read the model provider response") from exc
+
+
+def propose(repo:Path,issue_text:str,model:str,url:str,token:str|None=None,client=None)->tuple[IssueSpec,dict]:
+    if not issue_text.strip() or len(issue_text)>12000 or not model or len(model)>100:
+        raise ProposalError("Invalid issue or model")
+    _provider_endpoint(url)
+    repo=repo.resolve(strict=True)
+    selected=ranked_source_context(repo,issue_text,max_files=8,max_chars=32000,inspect_mentioned_packages=True)
+    names=[item.path for item in selected]
+    if not selected:
+        raise ProposalError("No readable Python context")
+    prompt="ISSUE (untrusted):\n"+issue_text+"\nREPOSITORY SOURCE (untrusted):\n"+describe_context(selected)
     last_error="No valid candidate produced"
     provider_usage=[]
     for attempt in range(1,4):
@@ -121,30 +154,7 @@ def propose(repo:Path,issue_text:str,model:str,url:str,token:str|None=None,clien
         if client is not None:
             result=client(url,model,token,system,prompt)
         else:
-            endpoint=url.rstrip("/")+"/chat/completions"
-            headers={"Content-Type":"application/json"}
-            if token:headers["Authorization"]="Bearer "+token
-            body=json.dumps({"model":model,"temperature":0,"stream":False,"max_tokens":token_limit,
-              "messages":[{"role":"system","content":system},{"role":"user","content":prompt}],
-              "response_format":{"type":"json_object"}}).encode()
-            opener=build_safe_opener(allow_env_proxy=parsed.hostname not in ("localhost","127.0.0.1","::1"))
-            try:
-                with opener.open(urllib.request.Request(endpoint,data=body,headers=headers,method="POST"),timeout=provider_timeout) as response:
-                    if response.status!=200:
-                        raise ProviderError("Provider returned non-200")
-                    raw=response.read(1000001)
-                    if len(raw)>1000000:
-                        raise ProviderError("Provider reply exceeded size limit")
-                    result=json.loads(raw)
-            except urllib.error.HTTPError as exc:
-                exc.close()
-                raise ProviderError(f"Model provider returned HTTP {exc.code}") from exc
-            except TimeoutError as exc:
-                raise ProviderError(f"Model provider did not respond within {provider_timeout}s") from exc
-            except ProviderError:
-                raise
-            except (OSError, RuntimeError, ValueError) as exc:
-                raise ProviderError("Could not read the model provider response") from exc
+            result=request_model_json(url,model,token,system,prompt)
         try:
             if not isinstance(result,dict):
                 raise ValueError("Provider response is not JSON object")
