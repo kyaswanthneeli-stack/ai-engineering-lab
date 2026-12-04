@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 
@@ -51,24 +52,41 @@ def read_issue(url: str, issue: int, feedback: str) -> dict:
     return data
 
 
-def revise_invoice(previous: dict, repo: Path, issue: str, model: str, url: str, token: str):
-    """Ask for a focused source revision while keeping the measured reproduction."""
+def revise_invoice(previous: dict, repo: Path, issue: str, model: str, url: str, token: str | None):
+    """Generate one checked edit per module while keeping the original reproduction."""
     spec = IssueSpec.from_dict(previous)
-    instructions = (
-        "Correct the failed two-file invoice candidate. In pricing.py, the original iterable is "
-        "sometimes single-pass. Repeated iteration over the same input consumes it. First "
-        "collect its values in a reusable sequence before checking for negatives and summing, "
-        "or validate and accumulate in a single traversal. Return the rounded subtotal using "
-        "the existing round_money helper. In checkout.py, round the final total using the same "
-        "helper. Keep both public function signatures. Supply exact edits in both files.\n\n"
-    )
-    patch, meta = propose_benchmark(
-        repo, instructions + issue + "\n\nREJECTED DIFF:\n" + spec.patch, model, url, token,
-    )
-    if patch.patch == spec.patch:
+    tasks = {
+        "pricing.py": (
+            "Change only taxable_subtotal. Store the input iterator's values before checking for "
+            "negative prices. Check and sum the saved values. Round the computed sum with "
+            "round_money before returning it. Keep the current function signature."
+        ),
+        "checkout.py": (
+            "Change only invoice_total. Keep the current subtotal and tax calculations. "
+            "Round their combined value with the existing round_money helper before returning it."
+        ),
+    }
+    patches = []
+    metadata = []
+    with tempfile.TemporaryDirectory(prefix="repopilot-invoice-revise-") as directory:
+        for name, task in tasks.items():
+            scope = Path(directory) / Path(name).stem
+            scope.mkdir()
+            shutil.copyfile(repo / name, scope / name)
+            candidate, details = propose_benchmark(
+                scope, f"Only edit {name}. {task}\n\nRelevant report context:\n{issue[-850:]}",
+                model, url, token,
+            )
+            if patch_targets(candidate.patch) != [name]:
+                raise ValueError(f"Model did not return a scoped patch for {name}")
+            patches.append(candidate.patch)
+            metadata.append(details)
+    combined = "".join(patches)
+    if set(combined.split("diff --git ")) == set(spec.patch.split("diff --git ")):
         raise ValueError("Model repeated the rejected invoice patch")
-    return replace(spec, patch=patch.patch), {
-        **meta, "reproduction_reused": True, "guided_invoice_revision": True,
+    return replace(spec, patch=combined), {
+        "model": model, "context_files": list(tasks), "module_proposals": metadata,
+        "reproduction_reused": True, "guided_invoice_revision": True,
     }
 
 
