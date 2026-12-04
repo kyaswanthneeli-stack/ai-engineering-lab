@@ -78,3 +78,20 @@ still apply. A manual Gemini worker mode requires an independently configured
 key from a billing-disabled project. The hosted UI is scoped to the two
 controlled examples. Arbitrary dependencies, private repository checkout,
 and multi-tenant hosting are outside this candidate's support.
+
+### Troubleshooting verification and downloads
+
+- A baseline failure, Docker startup error, or timeout requires checking the
+  runner environment and workflow logs before retrying. An assertion failure
+  in an existing test cannot substitute for a failure in the submitted
+  reproduction module.
+- If unittest output is too large or its cases cannot be attributed
+  unambiguously, run against a smaller supported fixture. The verifier uses
+  bounded output and requires the same test identities after patching.
+- GitHub can finish a workflow just before its artifact listing catches up.
+  RepoPilot retries that lookup within the job deadline. An expired or missing
+  artifact cannot yield a verified result. Use the workflow URL to diagnose it.
+- Use **Download Exact Patch** for the original diff bytes and the JSON
+  report for both checksums. Markdown is for review. The separate
+  `ci/check_hosted_download.py` check compares the browser artifacts to the
+  raw worker result.

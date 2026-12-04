@@ -172,6 +172,29 @@ class TestHuggingFaceSpace(unittest.TestCase):
         self.assertEqual(reopened.get(job["job_id"])["evidence"]["after_tests"]["output"], "passed")
         self.assertEqual(reopened.pending(), [])
 
+    def test_restart_resumes_a_dispatched_job_without_redispatch(self):
+        path = Path(self.tmp.name) / "resume.sqlite3"
+        first = hf_app.JobStore(state_path=path)
+        job, token = first.create("https://github.com/org/repo/issues/3", "org", "repo", 3)
+        first.update(job["job_id"], status="verifying", workflow_dispatched=True,
+                     workflow_run_id=123, base_sha="a" * 40)
+        first.close()
+
+        reopened = hf_app.JobStore(state_path=path)
+        self.addCleanup(reopened.close)
+        dispatcher = unittest.mock.Mock(side_effect=AssertionError("Do not dispatch after restart"))
+        poller = unittest.mock.Mock(return_value={"outcome": "verified_in_sandbox", "workflow_run_id": 123})
+        hf_app.make_handler(reopened, self.limiter, self.quota,
+                            verifier_dispatcher=dispatcher, result_poller=poller)
+
+        deadline = time.monotonic() + 2
+        while reopened.get(job["job_id"])["status"] == "verifying" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(reopened.get(job["job_id"])["status"], "completed")
+        self.assertTrue(reopened.authorize(job["job_id"], token))
+        self.assertEqual(poller.call_args.kwargs["run_id"], 123)
+        dispatcher.assert_not_called()
+
     def test_invalid_issue_and_bad_operator_token_do_not_dispatch(self):
         body = {"issue_url": "https://github.com/org/repo/issues/3"}
         status, _, _ = self._req("/api/jobs", method="POST", body=body,
