@@ -15,6 +15,9 @@ class RunResult:
     output:str
     timed_out:bool=False
 
+class SandboxSetupError(RuntimeError):
+    pass
+
 def _run_with_output_tail(args: list[str], timeout: int) -> tuple[int, str]:
     """Drain both streams while retaining at most 12,000 bytes of output."""
     read_fd, write_fd = os.pipe()
@@ -42,7 +45,7 @@ def _run_with_output_tail(args: list[str], timeout: int) -> tuple[int, str]:
 
 def run_tests(repo:Path,command:tuple[str,...],timeout:int=30)->RunResult:
     if shutil.which("docker") is None:
-        raise RuntimeError("Docker unavailable; verification not run")
+        raise SandboxSetupError("Docker is unavailable. Install Docker and pull python:3.12-alpine.")
     if not 1<=timeout<=120:
         raise ValueError("Timeout out of range")
     if command!=("python","-m","unittest","discover","-s","tests","-v"):
@@ -53,6 +56,8 @@ def run_tests(repo:Path,command:tuple[str,...],timeout:int=30)->RunResult:
     try:
         code, output=_run_with_output_tail(args, timeout)
         return RunResult(code,round((time.monotonic()-start)*1000),output)
+    except OSError as exc:
+        raise SandboxSetupError("Could not start Docker. Check the Docker installation and daemon.") from exc
     except subprocess.TimeoutExpired:
         try:
             cleanup=subprocess.run(["docker","rm","-f",container],timeout=8,capture_output=True,check=False)

@@ -112,7 +112,7 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t,"repo");root.mkdir()
             (root/"calculator.py").write_text("def divide(a, b):\n    if b == 0:\n        return 0  # BUG: should raise ZeroDivisionError\n    return a / b\n")
-            with self.assertRaisesRegex(VerificationError,"Original test suite"):
+            with self.assertRaisesRegex(VerificationError,"Docker runtime"):
                 execute(root,IssueSpec.from_dict(RAW),Path(t,"r.json"),runner=lambda *a,**kw:RunResult(124,1,"timed out",True))
             failure=json.loads(Path(t,"r.json").read_text())
             self.assertEqual(failure["failed_stage"],"baseline_tests")

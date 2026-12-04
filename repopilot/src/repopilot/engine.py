@@ -6,9 +6,9 @@ import tempfile
 import time
 from .context import index_python
 from .patches import apply_patch, UnsafePatch
-from .sandbox import run_tests
+from .sandbox import SandboxSetupError, run_tests
 from .spec import IssueSpec
-from .test_evidence import check_three_stage_evidence
+from .test_evidence import check_reproduction_evidence, check_three_stage_evidence
 from .integrity import proposal_digest
 from .workspace import copy_workspace, WorkspaceError
 
@@ -33,38 +33,47 @@ def execute(repo:Path,spec:IssueSpec,output:Path,timeout:int=30,runner=run_tests
         output.parent.mkdir(parents=True,exist_ok=True)
         output.write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
 
-    def failure(stage, message):
-        report.update(failed_stage=stage,error=message)
+    def failure(stage, message, category="candidate"):
+        report.update(failed_stage=stage,error=message,failure_category=category)
         save_report()
         return VerificationError(message)
+
+    def run_stage(work, stage, failed_stage):
+        try:
+            result = runner(work, spec.test_command, timeout=timeout)
+        except SandboxSetupError as exc:
+            raise failure(failed_stage, str(exc), "setup") from exc
+        report[stage] = asdict(result)
+        if result.timed_out or result.exit_code in (125, 126, 127, 137):
+            raise failure(failed_stage, "Docker runtime failed or exceeded its limits. Check the test log and image.", "setup")
+        return result
 
     with tempfile.TemporaryDirectory(prefix="repopilot-") as temp:
         work=Path(temp)/"repo"
         try:
             copy_workspace(repo, work)
         except (WorkspaceError, OSError) as exc:
-            raise failure("workspace", "Could not copy a safe verification workspace") from exc
-        baseline=runner(work,spec.test_command,timeout=timeout)
-        report["baseline"]=asdict(baseline)
-        if baseline.timed_out or baseline.exit_code!=0:
-            raise failure("baseline_tests", "Original test suite must pass before reproduction test is added")
+            raise failure("workspace", "Could not copy a safe verification workspace", "setup") from exc
+        baseline=run_stage(work, "baseline", "baseline_tests")
+        if baseline.exit_code!=0:
+            raise failure("baseline_tests", "Original suite failed. Check existing tests, imports and dependencies before attempting a patch.", "setup")
         target=work/spec.test_path
         if target.exists() or target.is_symlink() or not target.resolve().is_relative_to(work.resolve()):
             raise failure("reproduction_setup", "Unsafe or existing reproduction test")
         target.parent.mkdir(parents=True,exist_ok=True)
         target.write_text(spec.reproduction_test,encoding="utf-8")
         symbols=index_python(work)
-        before=runner(work,spec.test_command,timeout=timeout)
-        report["before"]=asdict(before)
-        if before.timed_out or before.exit_code==0:
-            raise failure("reproduction_tests", "Reproduction must fail before patch without timeout")
+        before=run_stage(work, "before", "reproduction_tests")
+        try:
+            check_reproduction_evidence(baseline, before)
+        except ValueError as exc:
+            raise failure("reproduction_tests", str(exc)) from exc
         try:
             apply_patch(work,spec.patch)
         except UnsafePatch as exc:
             raise failure("patch_application", "Candidate patch could not be applied") from exc
-        after=runner(work,spec.test_command,timeout=timeout)
-        report["after"]=asdict(after)
-        if after.timed_out or after.exit_code!=0:
+        after=run_stage(work, "after", "patched_tests")
+        if after.exit_code!=0:
             raise failure("patched_tests", "Patched tests must pass")
         try:
             check_three_stage_evidence(baseline,before,after)
