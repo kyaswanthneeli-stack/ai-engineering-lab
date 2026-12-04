@@ -1,5 +1,6 @@
 """Run one allowlisted issue and package report evidence for the hosted UI."""
 from dataclasses import replace
+from functools import partial
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 
+from repopilot.benchmark_planner import propose_benchmark
 from repopilot.checkout import pinned_checkout
 from repopilot.checkout_scope import resolve_repo_subdir
 from repopilot.engine import execute, VerificationError
@@ -37,14 +39,37 @@ def validate_invoice(repo: Path, proposal: dict, output: Path) -> dict:
 def read_issue(url: str, issue: int, feedback: str) -> dict:
     data = fetch_public_issue(url)
     if issue == 3:
-        data["text"] += (
-            "\n\nControlled fixture acceptance details: The public taxable_subtotal([0.1, 0.2]) "
-            "must return 0.3. Preserve previously supported single-pass iterators: "
-            "invoice_total(iter([10, 5]), 0.1) must still return 16.5. Include these cases in your reproduction."
+        data["text"] = (
+            "Controlled fixture acceptance details from earlier failures. The public "
+            "taxable_subtotal([0.1, 0.2]) must return 0.3. Reuse round_money for the subtotal as well "
+            "as the final total. The negative-price check must not consume iterator items before "
+            "summing: invoice_total(iter([10, 5]), 0.1) must still return 16.5. "
+            "Include these cases in the reproduction test.\n\n" + data["text"]
         )
     if feedback:
         data["text"] += "\n\nPrevious attempt's recorded test failure:\n" + feedback
     return data
+
+
+def revise_invoice(previous: dict, repo: Path, issue: str, model: str, url: str, token: str):
+    """Ask for a focused source revision while keeping the measured reproduction."""
+    spec = IssueSpec.from_dict(previous)
+    instructions = (
+        "Correct the failed two-file invoice candidate. In pricing.py, the original iterable is "
+        "sometimes single-pass. Repeated iteration over the same input consumes it. First "
+        "collect its values in a reusable sequence before checking for negatives and summing, "
+        "or validate and accumulate in a single traversal. Return the rounded subtotal using "
+        "the existing round_money helper. In checkout.py, round the final total using the same "
+        "helper. Keep both public function signatures. Supply exact edits in both files.\n\n"
+    )
+    patch, meta = propose_benchmark(
+        repo, instructions + issue + "\n\nREJECTED DIFF:\n" + spec.patch, model, url, token,
+    )
+    if patch.patch == spec.patch:
+        raise ValueError("Model repeated the rejected invoice patch")
+    return replace(spec, patch=patch.patch), {
+        **meta, "reproduction_reused": True, "guided_invoice_revision": True,
+    }
 
 
 def verified_report(report: dict) -> bool:
@@ -72,8 +97,9 @@ def repair() -> tuple[dict, dict, dict, list]:
             for number in range(1, 3 if issue == 3 else 2):
                 stage = "pipeline"
                 output = Path(".runs/cloud-run") / f"attempt-{number}"
+                options = {"model_proposer": partial(revise_invoice, proposal)} if proposal else {}
                 report = run_issue(repo, issue_url, output, base_sha=base_sha,
-                                   issue_reader=lambda url: read_issue(url, issue, feedback))
+                                   issue_reader=lambda url: read_issue(url, issue, feedback), **options)
                 proposal = read_record(output / "proposal.json")
                 regression = {}
                 if issue == 3 and verified_report(report):
