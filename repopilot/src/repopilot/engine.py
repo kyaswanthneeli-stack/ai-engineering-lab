@@ -3,6 +3,7 @@ from pathlib import Path
 from dataclasses import asdict
 from hashlib import sha256
 import json
+import subprocess
 import tempfile
 import time
 from .context import index_python
@@ -76,6 +77,10 @@ def execute(repo:Path,spec:IssueSpec,output:Path,timeout:int=30,runner=run_tests
             apply_patch(work,spec.patch)
         except UnsafePatch as exc:
             raise failure("patch_application", "Candidate patch could not be applied") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise failure("patch_application", "Git timed out while applying the patch", "setup") from exc
+        except OSError as exc:
+            raise failure("patch_application", "Git was unavailable while applying the patch", "setup") from exc
         after=run_stage(work, "after", "patched_tests")
         if after.exit_code!=0:
             raise failure("patched_tests", "Patched tests must pass")
