@@ -11,65 +11,70 @@ license: mit
 
 # RepoPilot Cloud Runner
 
-This web interface shows a supervised repair of RepoPilot's seeded calculator
-issue. GitHub Actions runs Qwen2.5-Coder 3B with local Ollama and verifies the
-proposed repair in restricted Docker. The Space displays the measured
-outcome and links to the run. Visitors can view the interface. Starting a
-repair requires an operator token.
+The operator interface supports the project's calculator issue #1 and
+invoice issue #3. Both run in GitHub Actions on a disposable worker. The
+invoice uses the buggy commit `a5fe9d8ce292d1283ee12dea9e8f950861004e7c`
+because its original repair already shipped on `main`. The host verifies
+the issue, commit and report before showing a verified result.
 
 ## Configuration
 
-Set the following in Hugging Face **Settings → Variables and secrets**:
+Use a fine-grained GitHub token restricted to
+`kyaswanthneeli-stack/ai-engineering-lab` as the host's `GITHUB_TOKEN` secret.
+Grant Actions write, Issues read and Contents read. Set a separate strong
+random `REPOPILOT_ACCESS_TOKEN` secret for the operator. The host uses
+GitHub's default branch, so merge the matching web and workflow changes
+before deploying. The hosted Docker container needs no Docker daemon or
+model credentials.
 
-- `GITHUB_TOKEN` as a secret. Use a fine-grained token restricted to
-  `kyaswanthneeli-stack/ai-engineering-lab` with Actions write access.
-- `REPOPILOT_ACCESS_TOKEN` as a secret. Choose a unique random value and keep
-  it in the operator's password manager. Repairs are disabled without it.
-
-Use CPU Basic if the account offers it at no charge. The Space uses no paid
-inference endpoint. The daily quota is local to the instance's filesystem and
-can reset when the Space is restarted or rebuilt.
-
-## Build and evidence
-
-From `repopilot/` in the GitHub repository:
+From the `repopilot/` directory build the image and start it with secrets
+already injected in the host environment:
 
 ```bash
 docker build -t repopilot-space -f hf_space/Dockerfile .
-docker run --rm -p 127.0.0.1:7860:7860 repopilot-space
+docker run --rm -p 127.0.0.1:7860:7860 \
+  -e GITHUB_TOKEN -e REPOPILOT_ACCESS_TOKEN repopilot-space
 ```
 
-A healthy HTTP endpoint proves the app started. A verified repair requires
-a submitted job to report baseline pass, expected failure before the patch,
-and pass after the patch. This calculator test is outside the SWE-bench
-cohort. The last comparable official score is 1/12.
+Use a free Render Docker web service with the root `render.yaml` blueprint,
+or apply the existing Hugging Face deployment workflow to a CPU Basic Space.
+For Hugging Face, set `REPOPILOT_HF_SPACE_ID` and the scoped upload secret
+`REPOPILOT_HF_TOKEN` in GitHub, then give the deployed Space its own runtime
+secrets. Use the URL shown by the provider. A successful `/health` only
+confirms startup and secret presence. Keep a successful authenticated browser
+run and its matching artifact for release evidence.
 
-For GitHub deployment, set repository variable `REPOPILOT_HF_SPACE_ID` to
-`OWNER/repopilot-cloud` and repository secret `REPOPILOT_HF_TOKEN` to a token
-with write access only to that Space. Run **Deploy RepoPilot to Hugging Face**
-from GitHub Actions on `main`. The workflow uploads to an existing Space on
-CPU Basic. Then open the app and submit the calculator issue using the operator
-token. Retain the resulting run link before publishing a stable release.
+## Read and retain evidence
 
-## Free Docker fallback on Render
+Submit the issue URL and the operator token. Watch for a GitHub Actions run
+link, then inspect the original suite, failing reproduction, patched suite,
+diff, and independent invoice test output. Download Markdown for review or
+JSON for exact evidence and the proposed test. Run history reopens jobs from
+the same browser tab after a reload. Enter the operator token again.
 
-The repository's root `render.yaml` declares a free Web Service using the same
-Dockerfile and GitHub Actions verifier. Connect this repository to Render and
-apply the blueprint with the Free plan selected. Supply a fine-grained GitHub
-token restricted to this repository with Actions write access as the service's
-`GITHUB_TOKEN`. Render generates the separate `REPOPILOT_ACCESS_TOKEN`.
-Keep both credentials in the host's secret settings.
+The recent 100 jobs are saved in SQLite. Set `REPOPILOT_STATE_DIR` to a
+writable persistent mount for state across container replacements. An
+interrupted app can reconnect to dispatched jobs when the state survives.
+Free hosts can discard local state when they replace the container. GitHub
+Actions artifacts are retained for 90 days under the repository's retention
+policy. Download a copy for longer-term retention. These runs use public
+fixtures, and their GitHub Actions artifacts are public.
 
-The welcome page and archived evidence are public. Operators start calculator
-repairs using the access token. The free instance can sleep after inactivity
-and lose in-memory jobs on a restart. GitHub Actions retains each completed
-repair artifact. No worker runs on the operator's laptop.
+## Troubleshooting
 
-## Optional Gemini verification
+| Symptom | Action |
+|---|---|
+| Host URL returns 404 | Find the service's actual URL in its hosting dashboard and confirm the correct branch and Docker root. |
+| Operator request returns 401 | Enter the exact configured operator token. |
+| GitHub request returns 401 | Rotate the host GitHub token in the host's secret settings. |
+| GitHub request returns 403 or 404 | Verify the GitHub account and repository, token scopes above, workflow status, and GitHub's request ID in the server log. |
+| Dispatch returns 422 | Ensure the current workflow is enabled on `main` and accepts the requested fixture and immutable base. |
+| Failure category is setup | Inspect the failing worker step. Baseline failure, missing dependencies, provider errors and Docker setup are recorded separately from candidate problems. The test image must be pulled before offline execution. |
+| Failure category is candidate | Review the reproduction or patch application output and the failed assertions before requesting another proposal. |
+| Missing artifact or polling deadline | Open the Actions run to check its conclusion and artifact retention. A queue delay or failed upload can outlast the web request's polling window. |
 
-The hosted calculator workflow has a manual `gemini` mode for
-`gemini-3.1-flash-lite`. Set repository secret
-`REPOPILOT_GEMINI_FREE_TIER_KEY` using a Google AI Studio project with billing
-disabled. The workflow checks for the secret before making any request.
-It uses the same fixture and Docker verification. Requests launched from the
-web UI use Qwen2.5-Coder 3B on GitHub Actions by default.
+The worker uses local Ollama on GitHub Actions. Free and public runner limits
+still apply. A manual Gemini worker mode requires an independently configured
+key from a billing-disabled project. The hosted UI is scoped to the two
+controlled examples. Arbitrary dependencies, private repository checkout,
+and multi-tenant hosting are outside this candidate's support.

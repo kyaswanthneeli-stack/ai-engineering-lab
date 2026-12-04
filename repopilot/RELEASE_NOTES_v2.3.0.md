@@ -1,12 +1,23 @@
 # RepoPilot v2.3.0 release candidate
 
-This candidate adds a Docker-based web interface for the supervised calculator
-repair demonstration. The web container only dispatches a fixed public fixture
-to the project's GitHub Actions workflow. The workflow uses local Ollama and
-runs the existing restricted verification sequence. Operator authorization is
-required to start repairs.
+The candidate adds a supervised two-fixture web runner. It pins the source,
+generates a model reproduction and patch, runs restricted Docker verification,
+and returns the original assertion failure, the original and patched suite
+results, and downloadable evidence. The invoice fixture also requires a
+separate six-test validation of both affected modules. The CLI supports pinned
+public Python issues and a separate, explicitly approved draft PR command.
 
-The comparable SWE-bench Lite baseline remains 1/12 resolved. Before publishing
-a stable tag, verify the deployed Space's health and one real browser-initiated
-job through successful GitHub Actions verification. Use the Space's job report
-and matching GitHub artifact as evidence.
+Candidate CI artifacts include the wheel, Python source distribution,
+GitHub-hosted source bundle, commit SHA and SHA-256 checksums. The
+[deployment guide](docs/DEPLOYMENT.md) covers installation and
+[the hosted guide](hf_space/README.md) covers troubleshooting.
+
+The comparable v2.3 SWE-bench Lite result is **1/12 selected (8.3%)**.
+Seven patches were submitted and evaluated, six remained unresolved, and
+five tasks produced no submission. The hosted fixtures are outside this
+cohort. [Official benchmark record](benchmarks/README.md)
+
+Stable promotion requires an authenticated repair through the intended
+production host, matching retained GitHub Actions evidence, and a clean
+installation of the final distribution. The current published stable
+release is [v2.2.0](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/releases/tag/v2.2.0).

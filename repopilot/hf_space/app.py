@@ -412,7 +412,8 @@ def poll_and_fetch_result(
     }
     api_root = f"https://api.github.com/repos/{runner_repo}/actions"
     artifact_name = f"repopilot-result-{job_id}"
-    end_time = time.monotonic() + deadline_seconds
+    started = time.monotonic()
+    end_time = started + deadline_seconds
 
     def get_json(url, operation):
         request = urllib.request.Request(url, headers=headers)
@@ -424,14 +425,21 @@ def poll_and_fetch_result(
             url = f"{api_root}/workflows/{WORKFLOW}/runs?event=workflow_dispatch&per_page=15"
             candidates = get_json(url, "workflow_runs").get("workflow_runs", [])
         else:
-            candidates = [get_json(f"{api_root}/runs/{run_id}", "workflow_run")]
+            try:
+                candidates = [get_json(f"{api_root}/runs/{run_id}", "workflow_run")]
+            except GitHubRequestError as exc:
+                if exc.status_code != 404 or time.monotonic() - started >= 30:
+                    raise
+                # The dispatch response may precede the run becoming readable.
+                candidates = []
         run = next((entry for entry in candidates
                     if entry.get("display_title") == f"RepoPilot demo {job_id}"
                     and type(entry.get("id")) is int
                     and (run_id is None or entry["id"] == run_id)), None)
         if run:
-            if on_run:
+            if run_id is None and on_run:
                 on_run(run["id"])
+                run_id = run["id"]
             status = run.get("status")
             if status == "completed":
                 if on_progress:

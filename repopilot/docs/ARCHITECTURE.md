@@ -1,7 +1,7 @@
-# RepoPilot architecture — 2.2.0rc1
+# RepoPilot architecture
 
-RepoPilot is a **human-supervised Python CLI workflow**. It does not run as
-a public web API or accept unattended internet traffic.
+RepoPilot provides a human-supervised Python CLI and an operator-authenticated
+hosted interface for two public fixtures.
 
 ```mermaid
 flowchart TD
@@ -19,6 +19,30 @@ flowchart TD
   H -->|Yes| G[Scoped GitHub API draft PR]
   G --> Z[Manual repository review and merge]
 ```
+
+## Hosted execution
+
+```mermaid
+flowchart TD
+  B[Operator browser] --> W[Python web server]
+  W --> S[(SQLite job history)]
+  W --> A[GitHub Actions dispatch]
+  A --> P[Pinned checkout and model proposal]
+  P --> D[Restricted Docker verification]
+  D --> E[GitHub Actions evidence artifact]
+  E --> W
+```
+
+The browser supplies the operator credential and, on reads, the per-job
+credential. The web server resolves and pins the issue, dispatches the
+project-owned workflow, and records the returned run ID. It supports older
+204 dispatch responses by correlating the run name with the generated job ID.
+The worker has read-only repository permissions. It verifies the invoice model
+patch twice against the buggy historical commit, once with the model's new
+test and once with independent regression tests. It checks both edited file
+paths before accepting the invoice case. The serving process checks the job,
+repository, issue, base SHA, patch hash, and test evidence before reporting
+success. The Actions artifact is the durable result on ephemeral hosts.
 
 ## Trust boundaries
 
@@ -53,10 +77,10 @@ v9 SWE-bench Lite result: **1/12 selected resolved**. Official evaluator
 provenance and submitted/evaluated/selected denominators are reported
 separately from model-generation success.
 
-## Planned future extensions (not present)
+## General hosting limitations
 
-A production hosted service would require authenticated API ingress,
-per-user authorization, quotas, durable queues, distributed workers,
+A general hosted service would require per-user account isolation,
+durable queueing across independent instances, distributed workers,
 sandbox isolation beyond a shared Docker daemon, secrets management,
 disaster recovery, security scanning, service observability and reliable
 performance on a larger independent benchmark. Do not advertise these

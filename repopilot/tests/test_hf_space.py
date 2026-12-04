@@ -259,7 +259,9 @@ class TestHuggingFaceSpace(unittest.TestCase):
                 u = req.full_url
                 if u.endswith("/actions/runs/55"):
                     call_state["poll"] += 1
-                    status = "in_progress" if call_state["poll"] == 1 else "completed"
+                    if call_state["poll"] == 1:
+                        raise urllib.error.HTTPError(u, 404, "Not Found", {}, io.BytesIO(b"{}"))
+                    status = "in_progress" if call_state["poll"] == 2 else "completed"
                     return _FakeResp(
                         json.dumps({"id": 55, "status": status, "conclusion": "success", "display_title": f"RepoPilot demo {job_id}"}).encode()
                     )

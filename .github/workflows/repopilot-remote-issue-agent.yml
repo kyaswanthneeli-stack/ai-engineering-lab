@@ -7,6 +7,8 @@ on:
       - '.github/workflows/repopilot-remote-issue-agent.yml'
       - 'repopilot/ci/hosted_repair.py'
       - 'repopilot/src/**'
+      - 'repopilot/hf_space/**'
+      - 'repopilot/ci/browser_repair.py'
   pull_request:
     branches: [main]
     paths:
@@ -106,7 +108,7 @@ jobs:
       - name: Install the verifier
         run: python -m pip install -e .
       - name: Build and check the Space image
-        if: github.event_name == 'pull_request'
+        if: github.event_name != 'workflow_dispatch'
         run: |
           docker build -t repopilot-space:ci -f hf_space/Dockerfile .
           docker run --detach --name repopilot-ci-space -p 127.0.0.1:7860:7860 repopilot-space:ci
