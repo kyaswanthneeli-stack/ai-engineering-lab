@@ -414,6 +414,7 @@ def poll_and_fetch_result(
     artifact_name = f"repopilot-result-{job_id}"
     started = time.monotonic()
     end_time = started + deadline_seconds
+    completed_at = None
 
     def get_json(url, operation):
         request = urllib.request.Request(url, headers=headers)
@@ -448,7 +449,13 @@ def poll_and_fetch_result(
                 matching = [item for item in artifacts.get("artifacts", [])
                             if item.get("name") == artifact_name and not item.get("expired")]
                 if not matching:
-                    raise FileNotFoundError("GitHub Actions finished without a retained report")
+                    if completed_at is None:
+                        completed_at = time.monotonic()
+                    remaining = min(completed_at + 30, end_time) - time.monotonic()
+                    if remaining <= poll_interval:
+                        raise FileNotFoundError("GitHub Actions finished without a retained report")
+                    time.sleep(poll_interval)
+                    continue
                 artifact_id = matching[0].get("id")
                 if type(artifact_id) is not int or artifact_id <= 0:
                     raise ValueError("Invalid artifact id")
@@ -464,7 +471,8 @@ def poll_and_fetch_result(
                     info = archive.getinfo(target_name)
                     if info.file_size > 1_000_000:
                         raise ValueError("Uncompressed result exceeded size cap")
-                    payload = json.loads(archive.read(info))
+                    worker_json = archive.read(info)
+                    payload = json.loads(worker_json)
                 if (not isinstance(payload, dict) or payload.get("job_id") != job_id
                         or (base_sha and payload.get("base_sha") != base_sha)
                         or (target_repo and payload.get("target_repo") != target_repo)
@@ -481,8 +489,22 @@ def poll_and_fetch_result(
                         "outcome": "verified_in_sandbox", "baseline": payload.get("baseline"),
                         "before": payload.get("before_tests"), "after": payload.get("after_tests"),
                     })
+                    verification = payload.get("verification_report")
+                    if isinstance(verification, dict):
+                        check_verification_report(verification)
+                        if any(verification.get(source) != payload.get(target) for source, target in
+                               (("baseline", "baseline"), ("before", "before_tests"), ("after", "after_tests"))):
+                            raise ValueError("Worker verification and report test outputs differ")
+                        if verification.get("patch_sha256", payload["patch_sha256"]) != payload["patch_sha256"]:
+                            raise ValueError("Verification report refers to a different patch")
+                        if payload.get("proposal", {}).get("patch") != patch:
+                            raise ValueError("Worker proposal refers to a different patch")
                     if issue_number == 3:
-                        check_verification_report(payload.get("independent_regression"))
+                        regression = payload.get("independent_regression")
+                        check_verification_report(regression)
+                        if regression.get("patch_sha256", payload["patch_sha256"]) != payload["patch_sha256"]:
+                            raise ValueError("Independent regression refers to a different patch")
+                payload["worker_report_sha256"] = hashlib.sha256(worker_json).hexdigest()
                 payload["workflow_run_id"] = run["id"]
                 payload["workflow_url"] = f"https://github.com/{runner_repo}/actions/runs/{run['id']}"
                 return redact_secrets_recursive(payload)
@@ -513,6 +535,10 @@ def format_markdown_report(job: dict) -> str:
         f"- Workflow: {job.get('workflow_url') or 'N/A'}",
         f"- Model: {job.get('evidence', {}).get('model', 'N/A')}",
     ]
+    evidence = job.get("evidence", {})
+    for label, field in (("Patch SHA-256", "patch_sha256"), ("Worker report SHA-256", "worker_report_sha256")):
+        if evidence.get(field):
+            lines.append(f"- {label}: `{evidence[field]}`")
     if job.get("failed_stage"):
         lines.append(f"- Failure: {job.get('failure_category', '')} / {job['failed_stage']}")
     if job.get("error"):
@@ -723,15 +749,30 @@ def make_handler(
                             {"Content-Disposition": f'attachment; filename="repopilot-{job_id}.json"'},
                         )
                         return
-                    md = format_markdown_report(job).encode("utf-8")
+                    if fmt not in ("md", "diff"):
+                        self._send_json(400, {"error": "Report format must be md, json or diff"})
+                        return
+                    if fmt == "diff":
+                        patch = job.get("patch") or ""
+                        if not patch:
+                            self._send_json(404, {"error": "This run has no downloadable patch"})
+                            return
+                        data = patch.encode("utf-8")
+                        expected = job.get("evidence", {}).get("patch_sha256")
+                        if expected and hashlib.sha256(data).hexdigest() != expected:
+                            self._send_json(409, {"error": "Patch checksum does not match the recorded evidence"})
+                            return
+                    else:
+                        data = format_markdown_report(job).encode("utf-8")
+                    media_type = "text/plain" if fmt == "diff" else "text/markdown"
                     self.send_response(200)
                     self._send_security_headers()
                     self.send_header("Cache-Control", "no-store")
-                    self.send_header("Content-Type", "text/markdown; charset=utf-8")
-                    self.send_header("Content-Disposition", f'attachment; filename="repopilot-{job_id}.md"')
-                    self.send_header("Content-Length", str(len(md)))
+                    self.send_header("Content-Type", f"{media_type}; charset=utf-8")
+                    self.send_header("Content-Disposition", f'attachment; filename="repopilot-{job_id}.{fmt}"')
+                    self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
-                    self.wfile.write(md)
+                    self.wfile.write(data)
                     return
                 if len(parts) == 3:
                     self._send_json(200, job)

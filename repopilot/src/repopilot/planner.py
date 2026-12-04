@@ -140,7 +140,7 @@ def propose(repo:Path,issue_text:str,model:str,url:str,token:str|None=None,clien
         raise ProposalError("Invalid issue or model")
     _provider_endpoint(url)
     repo=repo.resolve(strict=True)
-    selected=ranked_source_context(repo,issue_text,max_files=8,max_chars=32000,inspect_mentioned_packages=True)
+    selected=ranked_source_context(repo,issue_text,max_files=8,max_chars=32000,inspect_mentioned_packages=True,focus_source=True)
     names=[item.path for item in selected]
     if not selected:
         raise ProposalError("No readable Python context")

@@ -116,9 +116,9 @@ class PipelineTests(unittest.TestCase):
             spec=IssueSpec.from_dict({**{k:getattr(SPEC,k) for k in ("issue_id","summary","test_path","reproduction_test","patch")},
                                      "issue_id":"a/b#2","test_command":list(SPEC.test_command)})
             verified={"outcome":"verified_in_sandbox","issue_id":"a/b#2",
-                "baseline":{"exit_code":0,"output":"Ran 1 test in 0.001s\n\nOK\n","timed_out":False},
-                "before":{"exit_code":1,"output":"FAIL: test_bug\nRan 2 tests in 0.001s\n","timed_out":False},
-                "after":{"exit_code":0,"output":"Ran 2 tests in 0.001s\n\nOK\n","timed_out":False},
+                "baseline":{"exit_code":0,"output":"test_existing (test_existing.Case.test_existing) ... ok\nRan 1 test in 0.001s\n\nOK\n","timed_out":False},
+                "before":{"exit_code":1,"output":"test_existing (test_existing.Case.test_existing) ... ok\ntest_bug (test_reproduction.Case.test_bug) ... FAIL\nFAIL: test_bug (test_reproduction.Case.test_bug)\nRan 2 tests in 0.001s\n","timed_out":False},
+                "after":{"exit_code":0,"output":"test_existing (test_existing.Case.test_existing) ... ok\ntest_bug (test_reproduction.Case.test_bug) ... ok\nRan 2 tests in 0.001s\n\nOK\n","timed_out":False},
                 "proposal_sha256":proposal_digest(spec)}
             api=FakeApi()
             result=publish_approved_draft(src,spec,verified,"a/b","I_APPROVE_DRAFT_PR",api=api,repo_subdir="nested")

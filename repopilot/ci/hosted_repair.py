@@ -136,7 +136,8 @@ def repair() -> tuple[dict, dict, dict, list]:
                 output = Path(".runs/cloud-run") / f"attempt-{number}"
                 options = {"model_proposer": partial(revise_invoice, proposal)} if proposal else {}
                 report = run_issue(repo, issue_url, output, base_sha=base_sha,
-                                   issue_reader=lambda url: read_issue(url, issue, feedback), **options)
+                                   issue_reader=lambda url: read_issue(url, issue, feedback),
+                                   repo_subdir=CASE_SUBDIRS[issue], **options)
                 proposal = read_record(output / "proposal.json")
                 regression = {}
                 if issue == 3 and verified_report(report):
@@ -162,10 +163,13 @@ def repair() -> tuple[dict, dict, dict, list]:
 
 def package(report: dict, proposal: dict, regression: dict, attempts: list) -> bool:
     patch = proposal.get("patch", "")
+    patch_hash = hashlib.sha256(patch.encode()).hexdigest()
     verified = (bool(patch) and redact_secrets(patch) == patch
                 and report.get("model_generated_proposal") is True
+                and report.get("patch_sha256") == patch_hash
                 and verified_report(report)
-                and (os.environ["ISSUE_NUMBER"] != "3" or verified_report(regression)))
+                and (os.environ["ISSUE_NUMBER"] != "3"
+                     or (regression.get("patch_sha256") == patch_hash and verified_report(regression))))
     safe_patch = redact_secrets(patch)
     if safe_patch != patch:
         safe_patch = ""

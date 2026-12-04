@@ -1,5 +1,6 @@
 """Exercise hosted submission, report download and history in Chromium."""
 import argparse
+import hashlib
 from functools import partial
 import json
 import os
@@ -79,7 +80,15 @@ def browser_check(*, live: bool, executable: str | None) -> None:
                     with page.expect_download() as download:
                         page.get_by_role("button", name="Download Markdown Report").click()
                     download.value.save_as(artifact_dir / "invoice-report.md")
+                    with page.expect_download() as download:
+                        page.get_by_role("button", name="Download Exact Patch").click()
+                    patch_file = artifact_dir / "invoice.patch"
+                    download.value.save_as(patch_file)
                     record = json.loads(result.read_text())
+                    assert patch_file.read_bytes() == record["patch"].encode()
+                    if live:
+                        assert hashlib.sha256(patch_file.read_bytes()).hexdigest() == record["evidence"]["patch_sha256"]
+                        assert len(record["evidence"]["worker_report_sha256"]) == 64
                     assert "job_token" not in record
                     assert record["base_sha"] == CASE_BASES[3]
                     assert record["status"] == "completed", (

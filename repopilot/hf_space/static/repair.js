@@ -97,6 +97,7 @@ function render(run, job) {
   updateHistory();
   el('dl-md').disabled = !terminal(job.status);
   el('dl-json').disabled = !terminal(job.status);
+  el('dl-diff').disabled = !terminal(job.status) || !job.patch;
 }
 
 async function poll(run, id, failures = 0) {
@@ -177,3 +178,4 @@ async function downloadReport(format) {
 updateHistory();
 el('dl-md').addEventListener('click', () => downloadReport('md'));
 el('dl-json').addEventListener('click', () => downloadReport('json'));
+el('dl-diff').addEventListener('click', () => downloadReport('diff'));

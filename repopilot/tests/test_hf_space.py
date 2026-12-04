@@ -172,6 +172,17 @@ class TestHuggingFaceSpace(unittest.TestCase):
         self.assertEqual(reopened.get(job["job_id"])["evidence"]["after_tests"]["output"], "passed")
         self.assertEqual(reopened.pending(), [])
 
+    def test_invalid_issue_and_bad_operator_token_do_not_dispatch(self):
+        body = {"issue_url": "https://github.com/org/repo/issues/3"}
+        status, _, _ = self._req("/api/jobs", method="POST", body=body,
+                                 headers={"X-RepoPilot-Token": "incorrect"})
+        self.assertEqual(status, 401)
+        for invalid in ("https://example.com/org/repo/issues/3", "https://github.com/org/repo/pull/3",
+                        "https://github.com/org/repo/issues/0"):
+            status, _, _ = self._req("/api/jobs", method="POST", body={"issue_url": invalid})
+            self.assertEqual(status, 400)
+        self.assertEqual(self.dispatched_calls, [])
+
     def test_successful_dispatch_verification_and_job_authorization(self) -> None:
         st, _, raw = self._req(
             "/api/jobs",
@@ -205,6 +216,15 @@ class TestHuggingFaceSpace(unittest.TestCase):
         self.assertEqual(self.dispatched_calls[0], ("org", "repo", 42, "a" * 40, job_id))
         self.assertEqual(job["before_tests"]["status"], "exit_1")
         self.assertEqual(job["after_tests"]["status"], "exit_0")
+
+        auth = {"X-Job-Token": job_token}
+        status, headers, diff = self._req(f"/api/jobs/{job_id}/report?format=diff", headers=auth)
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["Content-Disposition"].endswith('.diff"'))
+        self.assertEqual(diff, job["patch"])
+        self.assertEqual(self._req(f"/api/jobs/{job_id}/report?format=bad", headers=auth)[0], 400)
+        self.store.update(job_id, evidence={"patch_sha256": "0" * 64})
+        self.assertEqual(self._req(f"/api/jobs/{job_id}/report?format=diff", headers=auth)[0], 409)
 
         # Authorized report download
         st_rep, hdrs, md = self._req(f"/api/jobs/{job_id}/report", headers={"X-Job-Token": job_token})
@@ -252,7 +272,7 @@ class TestHuggingFaceSpace(unittest.TestCase):
             )
         zip_bytes = buf.getvalue()
 
-        call_state = {"poll": 0}
+        call_state = {"poll": 0, "artifacts": 0}
 
         class FakeOpener:
             def open(self, req, timeout=15):
@@ -266,6 +286,9 @@ class TestHuggingFaceSpace(unittest.TestCase):
                         json.dumps({"id": 55, "status": status, "conclusion": "success", "display_title": f"RepoPilot demo {job_id}"}).encode()
                     )
                 if u.endswith("/actions/runs/55/artifacts"):
+                    call_state["artifacts"] += 1
+                    if call_state["artifacts"] == 1:
+                        return _FakeResp(b'{"artifacts":[]}')
                     return _FakeResp(
                         json.dumps({"artifacts": [{"name": f"repopilot-result-{job_id}", "id": 55}]}).encode()
                     )
@@ -285,6 +308,8 @@ class TestHuggingFaceSpace(unittest.TestCase):
         )
         self.assertEqual(res["outcome"], "verified_in_sandbox")
         self.assertEqual(res["workflow_run_id"], 55)
+        self.assertEqual(call_state["artifacts"], 2)
+        self.assertEqual(res["worker_report_sha256"], hashlib.sha256(zipfile.ZipFile(io.BytesIO(zip_bytes)).read(f"repopilot-result-{job_id}.json")).hexdigest())
         self.assertIn("github_actions_in_progress", stages)
 
     def test_untrusted_x_forwarded_for_cannot_bypass_rate_limit(self) -> None:
@@ -393,7 +418,7 @@ class TestHuggingFaceSpace(unittest.TestCase):
                 )
         with self.assertRaises(FileNotFoundError):
             hf_app.poll_and_fetch_result(
-                "o/r", job_id, github_token="tok", opener=MissingArtOpener(), deadline_seconds=5, poll_interval=0.01
+                "o/r", job_id, github_token="tok", opener=MissingArtOpener(), deadline_seconds=0.25, poll_interval=0.01
             )
 
         # 4. Recursive redaction scrubs nested tokens

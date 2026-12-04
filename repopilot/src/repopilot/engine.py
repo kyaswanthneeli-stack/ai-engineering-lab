@@ -1,6 +1,7 @@
 """Verifies user-reviewed proposals: fail before, pass after."""
 from pathlib import Path
 from dataclasses import asdict
+from hashlib import sha256
 import json
 import tempfile
 import time
@@ -8,7 +9,7 @@ from .context import index_python
 from .patches import apply_patch, UnsafePatch
 from .sandbox import SandboxSetupError, run_tests
 from .spec import IssueSpec
-from .test_evidence import check_reproduction_evidence, check_three_stage_evidence
+from .test_evidence import check_reproduction_evidence, check_three_stage_evidence, reproduction_module
 from .integrity import proposal_digest
 from .workspace import copy_workspace, WorkspaceError
 
@@ -20,12 +21,15 @@ def execute(repo:Path,spec:IssueSpec,output:Path,timeout:int=30,runner=run_tests
     if not repo.is_dir():
         raise VerificationError("Repository must be directory")
     start=time.monotonic()
+    module = reproduction_module(spec.test_path)
     report={
         "issue_id":spec.issue_id,
         "outcome":"failed",
         "model_called_during_verification":False,
         "draft_pr_created":False,
         "proposal_sha256":proposal_digest(spec),
+        "patch_sha256":sha256(spec.patch.encode()).hexdigest(),
+        "reproduction_module":module,
     }
 
     def save_report():
@@ -65,7 +69,7 @@ def execute(repo:Path,spec:IssueSpec,output:Path,timeout:int=30,runner=run_tests
         symbols=index_python(work)
         before=run_stage(work, "before", "reproduction_tests")
         try:
-            check_reproduction_evidence(baseline, before)
+            check_reproduction_evidence(baseline, before, module=module)
         except ValueError as exc:
             raise failure("reproduction_tests", str(exc)) from exc
         try:
@@ -76,7 +80,7 @@ def execute(repo:Path,spec:IssueSpec,output:Path,timeout:int=30,runner=run_tests
         if after.exit_code!=0:
             raise failure("patched_tests", "Patched tests must pass")
         try:
-            check_three_stage_evidence(baseline,before,after)
+            check_three_stage_evidence(baseline,before,after,module=module)
         except ValueError as exc:
             raise failure("evidence_validation", "Test evidence invalid: "+str(exc)) from exc
         report.update(outcome="verified_in_sandbox",symbol_count=len(symbols))
