@@ -104,14 +104,17 @@ jobs:
           docker run --detach --name repopilot-ci-space -p 127.0.0.1:7860:7860 repopilot-space:ci
           trap 'docker logs repopilot-ci-space; docker rm -f repopilot-ci-space >/dev/null' EXIT
           curl --retry 12 --retry-all-errors --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:7860/health
-          curl -fsS http://127.0.0.1:7860/ | grep -F 'Calculator demo issue URL'
+          curl -fsS http://127.0.0.1:7860/ | grep -F 'GitHub issue URL'
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:7860/api/jobs)" = 401
       - name: Prepare restricted Docker
         id: docker
         run: docker pull python:3.12-alpine
       - name: Select the invoice coding model
         if: env.ISSUE_NUMBER == '3' && inputs.provider != 'gemini'
-        run: echo 'REPOPILOT_MODEL=qwen2.5-coder:7b' >> "$GITHUB_ENV"
+        run: |
+          echo 'REPOPILOT_MODEL=qwen2.5-coder:7b' >> "$GITHUB_ENV"
+          echo 'REPOPILOT_PROPOSAL_TIMEOUT=270' >> "$GITHUB_ENV"
+          echo 'REPOPILOT_PROPOSAL_MAX_TOKENS=1900' >> "$GITHUB_ENV"
       - name: Start local inference
         id: model
         if: inputs.provider != 'gemini'

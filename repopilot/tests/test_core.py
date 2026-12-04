@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -108,6 +109,19 @@ class Tests(unittest.TestCase):
             self.assertEqual(failure["failed_stage"],"reproduction_tests")
             self.assertEqual(failure["before"]["exit_code"],0)
             self.assertNotIn("after",failure)
+    def test_nested_checkout_validates_relative_patch(self):
+        from repopilot.patches import git_apply
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            fixture = root / "fixture"
+            fixture.mkdir()
+            (fixture / "a.py").write_text("x = 1\n")
+            diff = ("diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n"
+                    "@@ -1 +1 @@\n-x = 99\n+x = 2\n")
+            self.assertNotEqual(git_apply(fixture, diff, check=True).returncode, 0)
+            self.assertEqual(git_apply(fixture, diff.replace("99", "1"), check=True).returncode, 0)
+
     def test_verify_rejects_preexisting_failures(self):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t,"repo");root.mkdir()

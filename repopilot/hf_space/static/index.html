@@ -38,10 +38,10 @@
     button:disabled { opacity: 0.55; cursor: not-allowed; }
     .secondary { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
     .row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
-    .progress-bar {
-      height: 8px; background: var(--bg); border-radius: 999px; overflow: hidden; margin: 0.75rem 0;
-    }
-    .progress-fill { height: 100%; background: var(--accent); width: 0%; transition: width 0.25s ease; }
+    progress { width: 100%; margin: 0.75rem 0; accent-color: var(--accent); }
+    a { color: var(--accent); }
+    select { max-width: 100%; }
+    #error-text { color: #fca5a5; }
     pre {
       background: #020617; border: 1px solid var(--border); border-radius: 8px;
       padding: 0.9rem; overflow-x: auto; font-size: 0.85rem; white-space: pre-wrap;
@@ -54,42 +54,52 @@
   <main class="container">
     <section class="card">
       <h1>RepoPilot Cloud Runner</h1>
-      <p class="subtitle">Generate a calculator repair with Qwen2.5-Coder and inspect the Docker test results from GitHub Actions.</p>
+      <p class="subtitle">Run a controlled GitHub issue repair and review the model diff and Docker test results.</p>
       <form id="run-form" class="form-grid">
         <div>
-          <label for="issue-url">Calculator demo issue URL</label>
-          <input id="issue-url" type="url" required value="https://github.com/kyaswanthneeli-stack/ai-engineering-lab/issues/1" readonly />
+          <label for="issue-url">GitHub issue URL (calculator #1 or invoice #3)</label>
+          <input id="issue-url" type="url" required value="https://github.com/kyaswanthneeli-stack/ai-engineering-lab/issues/1" />
         </div>
         <div>
           <label for="access-token">Operator access token</label>
           <input id="access-token" type="password" required placeholder="Required to start a repair" />
         </div>
         <div class="row">
+          <label for="run-history">Recent runs in this tab</label>
+          <select id="run-history"><option value="">Select a run</option></select>
+          <button id="open-run" class="secondary" type="button">Open run</button>
+        </div>
+        <div class="row">
           <button id="submit-btn" type="submit" disabled>Run Remote Verification</button>
-          <span id="health-pill" class="badge">Checking remote status...</span>
+          <span id="health-pill" role="status" class="badge">Checking remote status...</span>
         </div>
       </form>
     </section>
 
+    <p id="error-text" role="alert" hidden></p>
     <section id="status-card" class="card" hidden>
-      <div class="row" style="justify-content: space-between;">
+      <div class="row" role="status" style="justify-content: space-between;">
         <strong>Execution Status: <span id="status-text">queued</span></strong>
         <span class="badge" id="stage-text">queued</span>
       </div>
-      <div class="progress-bar"><div id="progress-fill" class="progress-fill"></div></div>
-      <p id="error-text" style="color: var(--err); margin: 0.5rem 0;" hidden></p>
-
+      <progress id="progress" max="100" value="0" aria-label="Repair progress"></progress>
+      <details><summary>Original suite</summary><pre id="baseline-text">Awaiting evidence</pre></details>
       <div class="grid-2" style="margin-top: 1rem;">
         <div class="card" style="background: var(--bg);">
-          <strong>Before Verification</strong>
+          <strong>Original assertion failure</strong>
           <pre id="before-text" style="margin-top: 0.45rem;">—</pre>
         </div>
         <div class="card" style="background: var(--bg);">
-          <strong>After Verification</strong>
+          <strong>Patched suite and regressions</strong>
           <pre id="after-text" style="margin-top: 0.45rem;">—</pre>
         </div>
       </div>
 
+      <details id="independent-card" hidden>
+        <summary>Independent invoice regression results</summary>
+        <pre id="independent-text"></pre>
+      </details>
+      <p id="context-text" hidden></p>
       <p><a id="workflow-link" hidden target="_blank" rel="noopener noreferrer">View the GitHub Actions run</a></p>
       <h3 style="margin: 1rem 0 0.5rem;">Model proposal</h3>
       <pre id="patch-preview"># Waiting for remote GitHub Actions worker...</pre>
@@ -101,94 +111,6 @@
     </section>
   </main>
 
-  <script>
-    const el = (id) => document.getElementById(id);
-    let activeJobId = null;
-    let activeJobToken = null;
-    let activeAccessToken = '';
-
-    fetch('/health').then(r => r.json()).then(h => {
-      const configured = h.github_actions_configured && h.auth_required;
-      el('health-pill').textContent = configured ? `Model: ${h.model} · GitHub Actions` : 'Operator setup required';
-      el('submit-btn').disabled = !configured;
-    }).catch(() => { el('health-pill').textContent = 'Health check failed'; });
-
-    function authHeaders() {
-      const h = {};
-      if (activeAccessToken) h['X-RepoPilot-Token'] = activeAccessToken;
-      if (activeJobToken) h['X-Job-Token'] = activeJobToken;
-      return h;
-    }
-
-    async function pollJob(jobId) {
-      const res = await fetch(`/api/jobs/${jobId}`, { headers: authHeaders() });
-      if (!res.ok) return;
-      const job = await res.json();
-      el('status-text').textContent = job.status;
-      el('stage-text').textContent = job.stage;
-      el('progress-fill').style.width = `${job.progress || 0}%`;
-      el('before-text').textContent = `${job.before_tests.status}: ${job.before_tests.summary}`;
-      el('after-text').textContent = `${job.after_tests.status}: ${job.after_tests.summary}`;
-      el('patch-preview').textContent = job.patch || '# No model patch produced';
-      if (Number.isSafeInteger(job.workflow_run_id)) {
-        const link = el('workflow-link');
-        link.href = `https://github.com/kyaswanthneeli-stack/ai-engineering-lab/actions/runs/${job.workflow_run_id}`;
-        link.hidden = false;
-      }
-      if (job.error) {
-        el('error-text').hidden = false;
-        el('error-text').textContent = job.error;
-      }
-      if (job.status === 'completed' || job.status === 'failed') {
-        el('submit-btn').disabled = false;
-        el('dl-md').disabled = false;
-        el('dl-json').disabled = false;
-        return;
-      }
-      setTimeout(() => pollJob(jobId), 2000);
-    }
-
-    el('run-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      el('submit-btn').disabled = true;
-      el('error-text').hidden = true;
-      el('status-card').hidden = false;
-      el('workflow-link').hidden = true;
-      activeAccessToken = el('access-token').value.trim();
-      const headers = { 'Content-Type': 'application/json' };
-      if (activeAccessToken) headers['X-RepoPilot-Token'] = activeAccessToken;
-      const res = await fetch('/api/jobs', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ issue_url: el('issue-url').value.trim() }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        el('error-text').hidden = false;
-        el('error-text').textContent = data.error || 'Submission failed';
-        el('submit-btn').disabled = false;
-        return;
-      }
-      activeJobId = data.job_id;
-      activeJobToken = data.job_token;
-      pollJob(activeJobId);
-    });
-
-    async function downloadReport(fmt) {
-      if (!activeJobId) return;
-      const res = await fetch(`/api/jobs/${activeJobId}/report?format=${fmt}`, { headers: authHeaders() });
-      if (!res.ok) return;
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `repopilot-${activeJobId}.${fmt}`;
-      a.click();
-      URL.revokeObjectURL(url);
-    }
-
-    el('dl-md').addEventListener('click', () => downloadReport('md'));
-    el('dl-json').addEventListener('click', () => downloadReport('json'));
-  </script>
+  <script src="/static/repair.js" defer></script>
 </body>
 </html>

@@ -49,7 +49,7 @@ def repair() -> tuple[dict, dict, dict]:
             checkout = pinned_checkout(issue_url, os.environ["BASE_SHA"], Path(directory) / "repo")
             repo = resolve_repo_subdir(checkout, "repopilot/fixtures/" + CASES[issue])
             stage = "pipeline"
-            report = run_issue(repo, issue_url, report_dir)
+            report = run_issue(repo, issue_url, report_dir, base_sha=os.environ["BASE_SHA"])
             proposal = read_record(report_dir / "proposal.json")
             if report.get("outcome") != "verified_in_sandbox":
                 return report, proposal, {}

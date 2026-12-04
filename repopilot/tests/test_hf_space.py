@@ -88,7 +88,7 @@ class TestHuggingFaceSpace(unittest.TestCase):
             self.limiter,
             self.quota,
             max_concurrent_jobs=2,
-            allowed_target=None,
+            allowed_targets=None,
             issue_resolver=fake_resolver,
             verifier_dispatcher=fake_dispatcher,
             result_poller=fake_poller,
@@ -140,6 +140,37 @@ class TestHuggingFaceSpace(unittest.TestCase):
         redirect = hf_app._ArtifactRedirect().redirect_request(
             req, None, 302, "Redirect", {}, "https://fixture.blob.core.windows.net/result")
         self.assertIsNone(redirect.get_header("Authorization"))
+
+    def test_dispatch_returns_run_id_or_falls_back_to_workflow(self):
+        for code, body, suffix in (
+            (200, b'{"workflow_run_id": 123}', "/actions/runs/123"),
+            (204, b"", "/actions/workflows/repopilot-remote-issue-agent.yml"),
+        ):
+            with self.subTest(code=code):
+                opener = unittest.mock.Mock()
+                opener.open.return_value = _FakeResp(body, code)
+                owner, repo = hf_app.RUNNER_REPO.split("/")
+                dispatched, url = hf_app.dispatch_remote_verification(
+                    owner, repo, 3, "a" * 40, "b" * 16, github_token="test", opener=opener
+                )
+                request = opener.open.call_args.args[0]
+                self.assertEqual(json.loads(request.data)["inputs"]["issue_number"], "3")
+                self.assertTrue(dispatched)
+                self.assertTrue(url.endswith(suffix))
+
+    def test_report_and_token_survive_store_restart(self):
+        path = Path(self.tmp.name) / "history" / "jobs.sqlite3"
+        first = hf_app.JobStore(state_path=path)
+        job, token = first.create("https://github.com/org/repo/issues/3", "org", "repo", 3)
+        first.update(job["job_id"], status="completed", evidence={"after_tests": {"output": "passed"}})
+        first.close()
+        reopened = hf_app.JobStore(state_path=path)
+        self.addCleanup(reopened.close)
+        self.assertTrue(reopened.authorize(job["job_id"], token))
+        self.assertFalse(reopened.authorize(job["job_id"], "not-the-token"))
+        self.assertNotIn(token.encode(), path.read_bytes())
+        self.assertEqual(reopened.get(job["job_id"])["evidence"]["after_tests"]["output"], "passed")
+        self.assertEqual(reopened.pending(), [])
 
     def test_successful_dispatch_verification_and_job_authorization(self) -> None:
         st, _, raw = self._req(
@@ -214,8 +245,10 @@ class TestHuggingFaceSpace(unittest.TestCase):
                 f"repopilot-result-{job_id}.json",
                 json.dumps({"job_id": job_id, "outcome": "verified_in_sandbox", "patch": patch_text,
                             "patch_sha256": hashlib.sha256(patch_text.encode()).hexdigest(),
-                            "model_generated_proposal": True, "baseline": {"exit_code": 0},
-                            "before_tests": {"exit_code": 1}, "after_tests": {"exit_code": 0}}),
+                            "model_generated_proposal": True,
+                            "baseline": {"exit_code": 0, "timed_out": False, "output": "Ran 1 test in 0.1s\nOK"},
+                            "before_tests": {"exit_code": 1, "timed_out": False, "output": "FAIL: test_bug\nRan 2 tests in 0.1s"},
+                            "after_tests": {"exit_code": 0, "timed_out": False, "output": "Ran 2 tests in 0.1s\nOK"}}),
             )
         zip_bytes = buf.getvalue()
 
@@ -224,11 +257,11 @@ class TestHuggingFaceSpace(unittest.TestCase):
         class FakeOpener:
             def open(self, req, timeout=15):
                 u = req.full_url
-                if u.endswith("/runs?event=workflow_dispatch&per_page=15"):
+                if u.endswith("/actions/runs/55"):
                     call_state["poll"] += 1
                     status = "in_progress" if call_state["poll"] == 1 else "completed"
                     return _FakeResp(
-                        json.dumps({"workflow_runs": [{"id": 55, "status": status, "conclusion": "success", "display_title": f"RepoPilot demo {job_id}", "html_url": "https://github.com/o/r/actions/runs/55"}]}).encode()
+                        json.dumps({"id": 55, "status": status, "conclusion": "success", "display_title": f"RepoPilot demo {job_id}"}).encode()
                     )
                 if u.endswith("/actions/runs/55/artifacts"):
                     return _FakeResp(
@@ -241,6 +274,7 @@ class TestHuggingFaceSpace(unittest.TestCase):
             "o/r",
             job_id,
             github_token="tok",
+            run_id=55,
             opener=FakeOpener(),
             artifact_opener=FakeOpener(),
             deadline_seconds=10,
@@ -301,7 +335,7 @@ class TestHuggingFaceSpace(unittest.TestCase):
                 store2,
                 lim2,
                 q2,
-                allowed_target=None,
+                allowed_targets=None,
                 issue_resolver=lambda o, r, n: ("t", "b" * 40),
                 verifier_dispatcher=lambda o, r, n, s, j: (True, "https://github.com/o/r/actions"),
                 result_poller=timeout_poller,

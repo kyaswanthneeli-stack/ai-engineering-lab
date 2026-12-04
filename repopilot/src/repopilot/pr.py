@@ -106,6 +106,8 @@ def publish_approved_draft(repo:Path,spec:IssueSpec,verification:dict,remote:str
         raise PublishError("Unsupported default branch")
     branch_info=api.call("GET","/git/ref/heads/"+default)
     base_sha=branch_info["object"]["sha"]
+    if verification.get("base_sha", base_sha) != base_sha:
+        raise PublishError("Default branch moved since verification. Verify again on its current commit.")
     with tempfile.TemporaryDirectory(prefix="repopilot-pr-") as td:
         root=Path(td)/"repo"
         try:

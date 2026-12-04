@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN useradd -m -u 1000 repopilot
 WORKDIR /app
 
-COPY --chown=1000:1000 src/repopilot/__init__.py src/repopilot/security.py src/repopilot/inference_resilience.py /app/src/repopilot/
+COPY --chown=1000:1000 src/repopilot/__init__.py src/repopilot/security.py src/repopilot/inference_resilience.py src/repopilot/test_evidence.py src/repopilot/sandbox.py /app/src/repopilot/
 COPY --chown=1000:1000 hf_space/app.py /app/hf_space/
 COPY --chown=1000:1000 hf_space/static/ /app/hf_space/static/
 
