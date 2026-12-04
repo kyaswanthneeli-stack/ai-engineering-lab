@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -86,9 +87,9 @@ class Tests(unittest.TestCase):
             def runner(work,command,timeout):
                 calls.append(1)
                 outputs=[
-                    "----------------------------------------------------------------------\nRan 1 test in 0.001s\n\nOK\n",
-                    "FAIL: test_zero (test_reproduction.TestDivide.test_zero)\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nFAILED (failures=1)\n",
-                    "----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nOK\n"
+                    "test_regular (test_existing.TestExisting.test_regular) ... ok\n----------------------------------------------------------------------\nRan 1 test in 0.001s\n\nOK\n",
+                    "test_regular (test_existing.TestExisting.test_regular) ... ok\ntest_zero (test_reproduction.TestDivide.test_zero) ... FAIL\nFAIL: test_zero (test_reproduction.TestDivide.test_zero)\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nFAILED (failures=1)\n",
+                    "test_regular (test_existing.TestExisting.test_regular) ... ok\ntest_zero (test_reproduction.TestDivide.test_zero) ... ok\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nOK\n"
                 ]
                 return RunResult(1 if len(calls)==2 else 0,4,outputs[len(calls)-1])
             result=execute(root,IssueSpec.from_dict(RAW),Path(t,"result.json"),runner=runner)
@@ -108,11 +109,24 @@ class Tests(unittest.TestCase):
             self.assertEqual(failure["failed_stage"],"reproduction_tests")
             self.assertEqual(failure["before"]["exit_code"],0)
             self.assertNotIn("after",failure)
+    def test_nested_checkout_validates_relative_patch(self):
+        from repopilot.patches import git_apply
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            fixture = root / "fixture"
+            fixture.mkdir()
+            (fixture / "a.py").write_text("x = 1\n")
+            diff = ("diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n"
+                    "@@ -1 +1 @@\n-x = 99\n+x = 2\n")
+            self.assertNotEqual(git_apply(fixture, diff, check=True).returncode, 0)
+            self.assertEqual(git_apply(fixture, diff.replace("99", "1"), check=True).returncode, 0)
+
     def test_verify_rejects_preexisting_failures(self):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t,"repo");root.mkdir()
             (root/"calculator.py").write_text("def divide(a, b):\n    if b == 0:\n        return 0  # BUG: should raise ZeroDivisionError\n    return a / b\n")
-            with self.assertRaisesRegex(VerificationError,"Original test suite"):
+            with self.assertRaisesRegex(VerificationError,"Docker runtime"):
                 execute(root,IssueSpec.from_dict(RAW),Path(t,"r.json"),runner=lambda *a,**kw:RunResult(124,1,"timed out",True))
             failure=json.loads(Path(t,"r.json").read_text())
             self.assertEqual(failure["failed_stage"],"baseline_tests")

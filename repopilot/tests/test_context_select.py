@@ -17,6 +17,17 @@ class ContextSelectionTests(unittest.TestCase):
         self.assertEqual(items[0].path,"billing.py")
         self.assertIn("calculate_invoice_tax",items[0].symbols)
         self.assertIn("FILE billing.py",describe_context(items))
+    def test_proposal_context_centers_large_source_on_named_function(self):
+        target = self.root / "long_module.py"
+        target.write_text("# padding in unrelated code\n" * 400
+                          + "def calculate_delivery_discount(value):\n    return value * 0.3\n")
+        selected = ranked_source_context(self.root, "long_module.py: calculate_delivery_discount is wrong",
+                                         max_files=1, max_chars=750, focus_source=True)[0]
+        self.assertEqual(selected.path, "long_module.py")
+        self.assertIn("def calculate_delivery_discount(value):", selected.text)
+        self.assertIn("Source excerpt from line", selected.text)
+        self.assertLessEqual(len(selected.text), 750)
+
     def test_explicit_mentioned_file_is_ranked_even_after_scan_limit(self):
         # Issue files must be considered even when outside the capped scan.
         (self.root/"zz_target.py").write_text("def target():\n    return 5\n")
@@ -128,6 +139,25 @@ class ContextSelectionTests(unittest.TestCase):
             "node_modules/private.py .runs/private.py build/private.py",
             max_files=20)
         self.assertFalse(any("private.py" in item.path for item in items))
+
+
+class MentionedPackageTests(unittest.TestCase):
+    def test_complex_repository_budget_does_not_hide_explicit_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "symptom.py").write_text("def duplicate_cache(): return None\n")
+            pkg = root / "lib" / "plugins" / "cache"
+            pkg.mkdir(parents=True)
+            (pkg / "adapter.py").write_text("def lookup(): return None\n")
+            unavailable = root / "lib" / "plugins" / "external"
+            unavailable.symlink_to(root, target_is_directory=True)
+            issue = "Duplicate cache values with lib.plugins.cache and lib.plugins.external."
+            baseline = ranked_source_context(root, issue, max_files=2, scan_limit=1)
+            focused = ranked_source_context(root, issue, max_files=2, scan_limit=1,
+                                            inspect_mentioned_packages=True)
+            self.assertEqual([item.path for item in baseline], ["symptom.py"])
+            self.assertEqual([item.path for item in focused], ["lib/plugins/cache/adapter.py", "symptom.py"])
+
 
 if __name__=="__main__":
     unittest.main()

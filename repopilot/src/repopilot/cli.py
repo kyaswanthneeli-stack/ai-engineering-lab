@@ -90,7 +90,8 @@ def main(argv=None):
         with tempfile.TemporaryDirectory(prefix="repopilot-public-") as tmp:
             checkout=pinned_checkout(args.issue_url,args.commit_sha,Path(tmp)/"repo")
             repo=resolve_repo_subdir(checkout,args.repo_subdir)
-            result=run_issue(repo,args.issue_url,args.output)
+            result=run_issue(repo,args.issue_url,args.output,base_sha=args.commit_sha,
+                             repo_subdir=repo.relative_to(checkout).as_posix() if repo != checkout else "")
         print(json.dumps({"outcome":result["outcome"],"output":str(args.output),"pinned_commit":args.commit_sha},indent=2))
         if result["outcome"]!="verified_in_sandbox":
             raise SystemExit(1)

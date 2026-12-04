@@ -115,7 +115,3 @@ The original software and documentation in this repository use the [MIT License]
 Upstream repositories, benchmark datasets, and third-party material referenced
 or preserved as evaluation evidence retain their respective terms. See the
 [SWE-bench evidence and provenance](repopilot/benchmarks/README.md).
-
-### RepoPilot hosted calculator demo
-
-The [Render dashboard](https://repopilot-cloud-93yw.onrender.com/) is the operator interface for the fixed calculator fixture. See the [architecture](repopilot/docs/ARCHITECTURE.md#hosted-calculator-verification) and [v2.3.0 candidate notes](repopilot/RELEASE_NOTES_v2.3.0.md).

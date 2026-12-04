@@ -8,6 +8,28 @@
 
 **RepoPilot v2.0 portfolio handoff:** [Verified v2.0 release notes](RELEASE_NOTES_v2.0.0.md) summarize the merged implementation, **185 release-gate Python tests passed, 82% coverage**, official Nov 20 **1/6 submitted and 1/12 selected** benchmark score, and limits. The [one-time v2.0.0 release workflow](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/actions/workflows/repopilot-v2-release.yml) verifies official evidence, unit tests, restricted Docker and package files before it publishes the [immutable release](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/releases/tag/v2.0.0). Check the workflow and release page to confirm publication.
 
+## Run from a clean checkout
+
+Clone the project on a Docker-capable Linux or cloud worker and install the
+Python package in a virtual environment. Pull the offline test image and
+start an approved coding model before running live verification.
+
+```sh
+git clone https://github.com/kyaswanthneeli-stack/ai-engineering-lab.git
+cd ai-engineering-lab/repopilot
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+python -m unittest discover -s tests -q
+docker pull python:3.12-alpine
+```
+
+See the [worker installation and draft PR instructions](docs/DEPLOYMENT.md)
+and [hosted operator guide](hf_space/README.md). The hosted interface accepts
+this repository's controlled calculator #1 and invoice #3 issues. General
+public Python repositories use the pinned CLI, which currently expects
+unittest discovery and dependencies available in the sandbox image.
+
 ## Current implementation status (verify before citing)
 
 | Capability | Current implementation | Publicly demonstrated |
@@ -202,7 +224,3 @@ For an accurate 90-second recording and LinkedIn Featured description, open the 
 GitHub Actions produces an artifact named `repopilot-verification-fixture` containing an offline HTML dashboard, verification JSON and an explicitly labeled reference-fixture benchmark report. A real model response or PR appears only after an independently verifiable run.
 
 This project is deliberately distinct from browser simulations. Real provider inference and Docker verification have been demonstrated for a seeded issue and a **controlled two-file invoice issue** subsequently reviewed and merged as PR #10. The [v10 evaluation](benchmarks/README.md) resolved one of four submissions from twelve attempts.
-
-### Hosted calculator verification
-
-Open the [operator dashboard](https://repopilot-cloud-93yw.onrender.com/) or follow the [public walkthrough](https://kyaswanthneeli-stack.github.io/ai-engineering-lab/repopilot/recruiter-demo.html). The [architecture](docs/ARCHITECTURE.md#hosted-calculator-verification) describes the execution and authorization boundaries.

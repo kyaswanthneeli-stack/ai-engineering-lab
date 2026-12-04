@@ -25,6 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -37,29 +38,20 @@ jobs:
           run_id="$(jq -er '.workflow_run_id | tostring | select(test("^[0-9]+$"))' "$record")"
           job_id="$(jq -er '.job_id | select(test("^[a-f0-9]{16}$"))' "$record")"
           origin="$(jq -er '.url | select(test("^https://repopilot-cloud[-a-z0-9]*\\.onrender\\.com$"))' "$record")"
-          gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json conclusion,event,headBranch,displayTitle,workflowName \
-            | jq -e --arg title "RepoPilot demo $job_id" '
+          deployed_commit="$(jq -er '.deployed_commit | select(test("^[a-f0-9]{40}$"))' "$record")"
+          git merge-base --is-ancestor "$deployed_commit" "$GITHUB_SHA"
+          gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json conclusion,event,headBranch,headSha,displayTitle,workflowName \
+            | jq -e --arg title "RepoPilot demo $job_id" --arg commit "$deployed_commit" '
               .conclusion == "success" and .event == "workflow_dispatch" and .headBranch == "main"
-              and .displayTitle == $title and .workflowName == "RepoPilot hosted calculator verification"'
+              and .headSha == $commit and .displayTitle == $title
+              and .workflowName == "RepoPilot hosted calculator verification"'
           mkdir -p .runs/release
           gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name "repopilot-result-$job_id" --dir .runs/release
-          python - "$record" ".runs/release/repopilot-result-$job_id.json" <<'PY'
-          import hashlib
-          import json
-          import sys
-          from pathlib import Path
-
-          observed, artifact = (json.loads(Path(path).read_text()) for path in sys.argv[1:])
-          assert observed["job_id"] == artifact["job_id"]
-          assert observed["base_sha"] == artifact["base_sha"]
-          assert artifact["target_repo"] == "kyaswanthneeli-stack/ai-engineering-lab"
-          assert artifact["model_generated_proposal"] is True
-          assert artifact["outcome"] == "verified_in_sandbox"
-          assert artifact["patch"].startswith("diff --git")
-          assert observed["patch_sha256"] == artifact["patch_sha256"]
-          assert hashlib.sha256(artifact["patch"].encode()).hexdigest() == observed["patch_sha256"]
-          assert [artifact[key]["exit_code"] for key in ("baseline", "before_tests", "after_tests")] == [0, 1, 0]
-          PY
+          browser=evidence/v2.3-render-browser.json
+          jq -e --arg id "$job_id" --argjson run "$run_id" '.job_id == $id and .workflow_run_id == $run' "$browser"
+          base64 --decode evidence/v2.3-render-invoice.patch.b64 > .runs/release/invoice.patch
+          python -m pip install --no-deps .
+          python ci/check_hosted_download.py "$browser" ".runs/release/repopilot-result-$job_id.json" .runs/release/invoice.patch
           curl --retry 4 --retry-all-errors --retry-delay 3 --max-time 90 -fsS "$origin/health" \
             | jq -e '.status == "ok" and .auth_required and .github_actions_configured and .sandbox_mode == "remote_only_no_local_exec"'
           test "$(curl --max-time 30 -sS -o /dev/null -w '%{http_code}' -X POST "$origin/api/jobs")" = 401
@@ -87,4 +79,5 @@ jobs:
           gh release create v2.3.0 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "RepoPilot 2.3.0 — Supervised cloud repair" --notes-file RELEASE_NOTES_v2.3.0.md \
             dist/repopilot-2.3.0-*.whl dist/repopilot-2.3.0.tar.gz dist/SHA256SUMS.txt \
-            .runs/release/repopilot-result-*.json
+            .runs/release/repopilot-result-*.json .runs/release/invoice.patch \
+            evidence/v2.3-render-verification.json evidence/v2.3-render-browser.json

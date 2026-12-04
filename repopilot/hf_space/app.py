@@ -10,6 +10,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import sys
 import threading
 import time
@@ -17,7 +18,7 @@ import urllib.error
 import urllib.request
 import uuid
 import zipfile
-from collections import OrderedDict, deque
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
@@ -27,8 +28,10 @@ _REPO_SRC = Path(__file__).resolve().parents[1] / "src"
 if _REPO_SRC.exists() and str(_REPO_SRC) not in sys.path:
     sys.path.insert(0, str(_REPO_SRC))
 
+from repopilot.hosted_cases import CASE_BASES, CASE_SUBDIRS, RUNNER_REPO
 from repopilot.inference_resilience import build_safe_opener
 from repopilot.security import redact_secrets, redact_secrets_recursive
+from repopilot.test_evidence import check_verification_report, test_count
 
 _ISSUE_URL_RE = re.compile(
     r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/([1-9][0-9]{0,7})/?$"
@@ -37,8 +40,9 @@ _JOB_ID_RE = re.compile(r"^[a-f0-9]{16}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-RUNNER_REPO = "kyaswanthneeli-stack/ai-engineering-lab"
 DEMO_TARGET = (*RUNNER_REPO.split("/"), 1)
+DEMO_TARGETS = frozenset((*RUNNER_REPO.split("/"), number) for number in CASE_SUBDIRS)
+GITHUB_VERSION = "2026-03-10"
 WORKFLOW = "repopilot-remote-issue-agent.yml"
 MODEL = "qwen2.5-coder:3b"
 
@@ -114,13 +118,29 @@ class PersistentDailyQuota:
 
 
 class JobStore:
-    """Thread-safe bounded FIFO store with per-job authorization secrets."""
+    """Bounded report storage with hashed per-job tokens."""
 
-    def __init__(self, max_jobs: int = 100) -> None:
+    def __init__(self, max_jobs: int = 100, state_path: Path | None = None) -> None:
         self.max_jobs = max_jobs
-        self._jobs: OrderedDict[str, dict] = OrderedDict()
-        self._secrets: dict[str, str] = {}
         self._lock = threading.Lock()
+        if state_path is not None:
+            state_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            fd = os.open(state_path, os.O_CREAT | os.O_WRONLY, 0o600)
+            os.close(fd)
+        self._db = sqlite3.connect(state_path or ":memory:", check_same_thread=False)
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, token_hash TEXT, record TEXT)"
+        )
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+    def pending(self) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute("SELECT record FROM jobs ORDER BY rowid").fetchall()
+        return [record for (raw,) in rows
+                if (record := json.loads(raw))["status"] not in ("completed", "failed")]
 
     def create(self, issue_url: str, owner: str, repo: str, issue_number: int) -> tuple[dict, str]:
         job_id = uuid.uuid4().hex[:16]
@@ -150,35 +170,38 @@ class JobStore:
             "created_at": int(time.time()),
             "updated_at": int(time.time()),
         }
-        with self._lock:
-            self._jobs[job_id] = record
-            self._secrets[job_id] = job_secret
-            while len(self._jobs) > self.max_jobs:
-                evicted_id, _ = self._jobs.popitem(last=False)
-                self._secrets.pop(evicted_id, None)
-        return dict(record), job_secret
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO jobs VALUES (?, ?, ?)",
+                (job_id, hashlib.sha256(job_secret.encode()).hexdigest(), json.dumps(record)),
+            )
+            self._db.execute(
+                "DELETE FROM jobs WHERE id IN (SELECT id FROM jobs ORDER BY rowid DESC LIMIT -1 OFFSET ?)",
+                (self.max_jobs,),
+            )
+        return record, job_secret
 
     def authorize(self, job_id: str, provided_secret: str) -> bool:
-        with self._lock:
-            expected = self._secrets.get(job_id)
-        if not expected or not provided_secret:
+        if not provided_secret:
             return False
-        return hmac.compare_digest(provided_secret.encode("utf-8"), expected.encode("utf-8"))
+        with self._lock:
+            row = self._db.execute("SELECT token_hash FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return bool(row) and hmac.compare_digest(row[0], hashlib.sha256(provided_secret.encode()).hexdigest())
 
     def update(self, job_id: str, **fields) -> dict | None:
-        with self._lock:
-            rec = self._jobs.get(job_id)
-            if rec is None:
+        with self._lock, self._db:
+            row = self._db.execute("SELECT record FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if row is None:
                 return None
-            for k, v in fields.items():
-                rec[k] = redact_secrets_recursive(v)
-            rec["updated_at"] = int(time.time())
-            return dict(rec)
+            record = json.loads(row[0])
+            record.update(redact_secrets_recursive(fields), updated_at=int(time.time()))
+            self._db.execute("UPDATE jobs SET record = ? WHERE id = ?", (json.dumps(record), job_id))
+            return record
 
     def get(self, job_id: str) -> dict | None:
         with self._lock:
-            rec = self._jobs.get(job_id)
-            return dict(rec) if rec is not None else None
+            row = self._db.execute("SELECT record FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return json.loads(row[0]) if row else None
 
 
 def verify_access_token(headers, expected_token: str | None = None) -> bool:
@@ -192,6 +215,49 @@ def verify_access_token(headers, expected_token: str | None = None) -> bool:
         if auth.startswith("Bearer "):
             provided = auth[7:].strip()
     return bool(provided) and hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
+_GITHUB_ERROR_MESSAGES = {
+    "Bad credentials",
+    "Not Found",
+    "Resource not accessible by personal access token",
+    "Resource not accessible by integration",
+    "Validation Failed",
+    "Workflow does not have 'workflow_dispatch' trigger",
+}
+
+
+class GitHubRequestError(RuntimeError):
+    """Safe diagnostic for an HTTP failure in a known GitHub operation."""
+
+    def __init__(self, operation: str, error: urllib.error.HTTPError):
+        self.operation = operation
+        self.status_code = error.code
+        self.request_id = (error.headers or {}).get("X-GitHub-Request-Id", "")
+        if not re.fullmatch(r"[0-9A-Fa-f:]{1,96}", self.request_id):
+            self.request_id = ""
+        message = ""
+        try:
+            payload = json.loads(error.read(4096))
+            if isinstance(payload, dict) and isinstance(payload.get("message"), str):
+                candidate = payload["message"]
+                if candidate in _GITHUB_ERROR_MESSAGES:
+                    message = candidate
+                elif candidate.startswith("API rate limit exceeded"):
+                    message = "API rate limit exceeded"
+        except (ValueError, OSError):
+            pass
+        finally:
+            error.close()
+        details = f"GitHub {operation} failed (HTTP {self.status_code})"
+        super().__init__(f"{details}. {message}." if message else f"{details}.")
+
+
+def _open_github(client, request, *, operation: str, timeout: int):
+    try:
+        return client.open(request, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        raise GitHubRequestError(operation, exc) from None
 
 
 def resolve_issue_and_base_sha(
@@ -214,7 +280,7 @@ def resolve_issue_and_base_sha(
         headers=base_headers,
         method="GET",
     )
-    with client.open(issue_req, timeout=12) as resp:
+    with _open_github(client, issue_req, operation="issue_lookup", timeout=12) as resp:
         issue_raw = resp.read(150_001)
     if len(issue_raw) > 150_000:
         raise ValueError("Issue payload exceeded 150 KB")
@@ -222,13 +288,15 @@ def resolve_issue_and_base_sha(
     if "pull_request" in issue_data:
         raise ValueError("Target URL is a Pull Request, not an Issue")
     title = redact_secrets(str(issue_data.get("title") or "")[:200])
+    if (owner, repo, number) in DEMO_TARGETS and number in CASE_BASES:
+        return title, CASE_BASES[number]
 
     repo_req = urllib.request.Request(
         f"https://api.github.com/repos/{owner}/{repo}",
         headers=base_headers,
         method="GET",
     )
-    with client.open(repo_req, timeout=12) as resp:
+    with _open_github(client, repo_req, operation="repository_lookup", timeout=12) as resp:
         repo_data = json.loads(resp.read(100_000).decode("utf-8"))
     branch = str(repo_data.get("default_branch") or "main")
 
@@ -237,7 +305,7 @@ def resolve_issue_and_base_sha(
         headers=base_headers,
         method="GET",
     )
-    with client.open(ref_req, timeout=12) as resp:
+    with _open_github(client, ref_req, operation="branch_lookup", timeout=12) as resp:
         ref_data = json.loads(resp.read(50_000).decode("utf-8"))
     sha = str(ref_data["object"]["sha"])
     if not _SHA_RE.match(sha):
@@ -254,11 +322,15 @@ def dispatch_remote_verification(
     *,
     github_token: str | None = None,
     opener=None,
+    workflow_ref: str = "main",
 ) -> tuple[bool, str]:
     """Dispatch GitHub Actions workflow with target_repo, issue_number, base_sha, and job_id."""
     token = github_token if github_token is not None else os.getenv("GITHUB_TOKEN", "")
-    if (owner, repo, number) != DEMO_TARGET or not _SHA_RE.fullmatch(base_sha) or not _JOB_ID_RE.fullmatch(job_id):
-        raise ValueError("The hosted demo only runs the calculator fixture")
+    if ((owner, repo, number) not in DEMO_TARGETS or not _SHA_RE.fullmatch(base_sha)
+            or not _JOB_ID_RE.fullmatch(job_id)):
+        raise ValueError("The hosted demo only runs the calculator fixture and invoice fixture")
+    if base_sha != CASE_BASES.get(number, base_sha):
+        raise ValueError("The invoice fixture must use its original buggy commit")
     runner_repo = RUNNER_REPO
     workflow = WORKFLOW
     if not token:
@@ -266,8 +338,9 @@ def dispatch_remote_verification(
 
     url = f"https://api.github.com/repos/{runner_repo}/actions/workflows/{workflow}/dispatches"
     body = json.dumps({
-        "ref": "main",
+        "ref": workflow_ref,
         "inputs": {
+            "provider": "ollama",
             "target_repo": f"{owner}/{repo}",
             "issue_number": str(number),
             "base_sha": base_sha,
@@ -282,12 +355,18 @@ def dispatch_remote_verification(
             "Authorization": f"Bearer {token}",
             "User-Agent": "RepoPilot-Space/2.3",
             "Content-Type": "application/json",
+            "X-GitHub-Api-Version": GITHUB_VERSION,
         },
         method="POST",
     )
     client = opener or build_safe_opener()
-    with client.open(req, timeout=15) as resp:
-        if resp.status in (200, 201, 204):
+    with _open_github(client, req, operation="workflow_dispatch", timeout=15) as resp:
+        if resp.status == 200:
+            payload = json.loads(resp.read(16_384))
+            run_id = payload.get("workflow_run_id") if isinstance(payload, dict) else None
+            if type(run_id) is int and run_id > 0:
+                return True, f"https://github.com/{runner_repo}/actions/runs/{run_id}"
+        if resp.status in (200, 204):
             return True, f"https://github.com/{runner_repo}/actions/workflows/{workflow}"
     raise RuntimeError("GitHub Actions dispatch failed")
 
@@ -311,14 +390,17 @@ def poll_and_fetch_result(
     *,
     target_repo: str = "",
     base_sha: str = "",
+    issue_number: int | None = None,
+    run_id: int | None = None,
     github_token: str,
     opener=None,
     artifact_opener=None,
-    deadline_seconds: int = 600,
+    deadline_seconds: int = 1800,
     poll_interval: float = 5.0,
     on_progress: Callable[[str, int], None] | None = None,
+    on_run: Callable[[int], None] | None = None,
 ) -> dict:
-    """Poll GitHub Actions for the matching run, download artifact ZIP, and return verified JSON."""
+    """Fetch the dispatched run and validate its associated evidence bundle."""
     client = opener or build_safe_opener()
     dl_client = artifact_opener or urllib.request.build_opener(
         urllib.request.ProxyHandler({}), _ArtifactRedirect()
@@ -328,109 +410,157 @@ def poll_and_fetch_result(
         "Authorization": f"Bearer {github_token}",
         "User-Agent": "RepoPilot-Space/2.3",
     }
+    api_root = f"https://api.github.com/repos/{runner_repo}/actions"
     artifact_name = f"repopilot-result-{job_id}"
-    end_time = time.monotonic() + deadline_seconds
-    matched_run: dict | None = None
+    started = time.monotonic()
+    end_time = started + deadline_seconds
+    completed_at = None
+
+    def get_json(url, operation):
+        request = urllib.request.Request(url, headers=headers)
+        with _open_github(client, request, operation=operation, timeout=15) as response:
+            return json.loads(response.read(500_000))
 
     while time.monotonic() < end_time:
-        runs_req = urllib.request.Request(
-            f"https://api.github.com/repos/{runner_repo}/actions/workflows/{WORKFLOW}/runs?event=workflow_dispatch&per_page=15",
-            headers=headers,
-            method="GET",
-        )
-        with client.open(runs_req, timeout=15) as resp:
-            runs_data = json.loads(resp.read(500_000).decode("utf-8"))
-
-        for run in runs_data.get("workflow_runs", []):
-            run_id = run.get("id")
-            if not isinstance(run_id, int) or run.get("display_title") != f"RepoPilot demo {job_id}":
-                continue
-            arts_req = urllib.request.Request(
-                f"https://api.github.com/repos/{runner_repo}/actions/runs/{run_id}/artifacts",
-                headers=headers,
-                method="GET",
-            )
-            with client.open(arts_req, timeout=15) as aresp:
-                arts_data = json.loads(aresp.read(200_000).decode("utf-8"))
-            matching = [a for a in arts_data.get("artifacts", []) if a.get("name") == artifact_name]
-            if run.get("status") == "completed":
+        if run_id is None:
+            url = f"{api_root}/workflows/{WORKFLOW}/runs?event=workflow_dispatch&per_page=15"
+            candidates = get_json(url, "workflow_runs").get("workflow_runs", [])
+        else:
+            try:
+                candidates = [get_json(f"{api_root}/runs/{run_id}", "workflow_run")]
+            except GitHubRequestError as exc:
+                if exc.status_code != 404 or time.monotonic() - started >= 30:
+                    raise
+                # The dispatch response may precede the run becoming readable.
+                candidates = []
+        run = next((entry for entry in candidates
+                    if entry.get("display_title") == f"RepoPilot demo {job_id}"
+                    and type(entry.get("id")) is int
+                    and (run_id is None or entry["id"] == run_id)), None)
+        if run:
+            if run_id is None and on_run:
+                on_run(run["id"])
+                run_id = run["id"]
+            status = run.get("status")
+            if status == "completed":
+                if on_progress:
+                    on_progress("downloading_evidence", 90)
+                artifacts = get_json(f"{api_root}/runs/{run['id']}/artifacts", "workflow_artifacts")
+                matching = [item for item in artifacts.get("artifacts", [])
+                            if item.get("name") == artifact_name and not item.get("expired")]
                 if not matching:
-                    # Only raise if this run had our job_id in its display title/name
-                    if job_id in str(run.get("display_title") or "") or job_id in str(run.get("name") or ""):
-                        raise FileNotFoundError(f"Run {run_id} completed without artifact {artifact_name}")
+                    if completed_at is None:
+                        completed_at = time.monotonic()
+                    remaining = min(completed_at + 30, end_time) - time.monotonic()
+                    if remaining <= poll_interval:
+                        raise FileNotFoundError("GitHub Actions finished without a retained report")
+                    time.sleep(poll_interval)
                     continue
-                matched_run = run
                 artifact_id = matching[0].get("id")
-                if not isinstance(artifact_id, int):
+                if type(artifact_id) is not int or artifact_id <= 0:
                     raise ValueError("Invalid artifact id")
-                dl_url = f"https://api.github.com/repos/{runner_repo}/actions/artifacts/{artifact_id}/zip"
-                dl_req = urllib.request.Request(dl_url, headers=headers, method="GET")
-                with dl_client.open(dl_req, timeout=30) as zresp:
-                    zip_bytes = zresp.read(2_000_001)
+                request = urllib.request.Request(f"{api_root}/artifacts/{artifact_id}/zip", headers=headers)
+                with _open_github(dl_client, request, operation="artifact_download", timeout=30) as response:
+                    zip_bytes = response.read(2_000_001)
                 if len(zip_bytes) > 2_000_000:
                     raise ValueError("Verification artifact exceeded 2 MB cap")
-                with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
-                    target_name = f"repopilot-result-{job_id}.json"
-                    if target_name not in zf.namelist():
-                        raise ValueError(f"Missing {target_name} inside artifact archive")
-                    info = zf.getinfo(target_name)
-                    if info.file_size > 500_000:
+                with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
+                    target_name = f"{artifact_name}.json"
+                    if target_name not in archive.namelist():
+                        raise ValueError("Missing verification result inside archive")
+                    info = archive.getinfo(target_name)
+                    if info.file_size > 1_000_000:
                         raise ValueError("Uncompressed result exceeded size cap")
-                    payload = json.loads(zf.read(info).decode("utf-8"))
-                if not isinstance(payload, dict):
-                    raise ValueError("Expected an object in verification artifact")
-                if payload.get("job_id") != job_id:
-                    raise ValueError("Artifact job_id mismatch")
-                if target_repo and payload.get("target_repo") != target_repo:
-                    raise ValueError("Artifact target_repo mismatch")
-                if base_sha and payload.get("base_sha") != base_sha:
-                    raise ValueError("Artifact base_sha mismatch")
-                patch_txt = str(payload.get("patch") or "")
-                expected_sha = str(payload.get("patch_sha256") or "")
-                if hashlib.sha256(patch_txt.encode("utf-8")).hexdigest() != expected_sha:
-                    raise ValueError("Artifact patch_sha256 integrity mismatch")
-                if payload.get("outcome") == "verified_in_sandbox" and (
-                        run.get("conclusion") != "success"
-                        or payload.get("model_generated_proposal") is not True
-                        or payload.get("baseline", {}).get("exit_code") != 0
-                        or payload.get("before_tests", {}).get("exit_code") != 1
-                        or payload.get("after_tests", {}).get("exit_code") != 0
-                        or not patch_txt):
-                    raise ValueError("Artifact could not establish a verified model repair")
-                payload["workflow_run_id"] = run_id
-                payload["workflow_url"] = str(run.get("html_url") or "")
+                    worker_json = archive.read(info)
+                    payload = json.loads(worker_json)
+                if (not isinstance(payload, dict) or payload.get("job_id") != job_id
+                        or (base_sha and payload.get("base_sha") != base_sha)
+                        or (target_repo and payload.get("target_repo") != target_repo)
+                        or (issue_number is not None and payload.get("issue_number") != issue_number)):
+                    raise ValueError("Artifact does not match the submitted issue, commit and run")
+                patch = payload.get("patch")
+                if not isinstance(patch, str) or hashlib.sha256(patch.encode()).hexdigest() != payload.get("patch_sha256"):
+                    raise ValueError("Artifact patch integrity mismatch")
+                if payload.get("outcome") == "verified_in_sandbox":
+                    if (run.get("conclusion") != "success"
+                            or payload.get("model_generated_proposal") is not True or not patch):
+                        raise ValueError("Artifact could not establish a verified model repair")
+                    check_verification_report({
+                        "outcome": "verified_in_sandbox", "baseline": payload.get("baseline"),
+                        "before": payload.get("before_tests"), "after": payload.get("after_tests"),
+                    })
+                    verification = payload.get("verification_report")
+                    if isinstance(verification, dict):
+                        check_verification_report(verification)
+                        if any(verification.get(source) != payload.get(target) for source, target in
+                               (("baseline", "baseline"), ("before", "before_tests"), ("after", "after_tests"))):
+                            raise ValueError("Worker verification and report test outputs differ")
+                        if verification.get("patch_sha256", payload["patch_sha256"]) != payload["patch_sha256"]:
+                            raise ValueError("Verification report refers to a different patch")
+                        if payload.get("proposal", {}).get("patch") != patch:
+                            raise ValueError("Worker proposal refers to a different patch")
+                    if issue_number == 3:
+                        regression = payload.get("independent_regression")
+                        check_verification_report(regression)
+                        if regression.get("patch_sha256", payload["patch_sha256"]) != payload["patch_sha256"]:
+                            raise ValueError("Independent regression refers to a different patch")
+                payload["worker_report_sha256"] = hashlib.sha256(worker_json).hexdigest()
+                payload["workflow_run_id"] = run["id"]
+                payload["workflow_url"] = f"https://github.com/{runner_repo}/actions/runs/{run['id']}"
                 return redact_secrets_recursive(payload)
-            if run.get("status") in ("queued", "in_progress") and on_progress:
-                on_progress(f"github_actions_{run.get('status')}", 75)
-
-        if matched_run is None and time.monotonic() + poll_interval < end_time:
-            time.sleep(poll_interval)
-        else:
+            if on_progress:
+                on_progress(f"github_actions_{status}", 75 if status == "in_progress" else 60)
+        if time.monotonic() + poll_interval >= end_time:
             break
+        time.sleep(poll_interval)
 
-    raise TimeoutError(f"Timed out waiting for remote verification artifact {artifact_name}")
+    raise TimeoutError("GitHub Actions exceeded the polling deadline")
+
+
+def summarize_test(result: dict) -> dict:
+    output = str(result.get("output") or "")
+    code = result.get("exit_code")
+    return {"status": f"exit_{code}" if code is not None else "not_run",
+            "summary": output, "count": test_count(output)}
 
 
 def format_markdown_report(job: dict) -> str:
     """Render a sanitized downloadable Markdown engineering report."""
-    return redact_secrets(
-        f"# RepoPilot Remote Engineering Report\n\n"
-        f"- **Job ID:** `{job['job_id']}`\n"
-        f"- **Repository:** `{job['repo']}`\n"
-        f"- **Base SHA:** `{job.get('base_sha') or 'N/A'}`\n"
-        f"- **Issue:** {job['issue_url']}\n"
-        f"- **Issue Title:** {job.get('issue_title') or 'N/A'}\n"
-        f"- **Status:** `{job['status']}` (`{job['stage']}`)\n"
-        f"- **Outcome:** `{job.get('outcome') or 'N/A'}`\n"
-        f"- **Workflow URL:** {job.get('workflow_url') or 'N/A'}\n\n"
-        f"## Before / After Verification\n"
-        f"- **Baseline exit code:** `{job.get('baseline_exit_code')}`\n"
-        f"- **Before:** `{job['before_tests'].get('status')}` — {job['before_tests'].get('summary')}\n"
-        f"- **After:** `{job['after_tests'].get('status')}` — {job['after_tests'].get('summary')}\n\n"
-        f"## Model Proposal\n"
-        f"```diff\n{job.get('patch') or '# No verified patch produced'}\n```\n"
-        + (f"\n## Diagnostics\n- {job['error']}\n" if job.get("error") else "")
-    )
+    lines = [
+        "# RepoPilot repair report", "",
+        f"- Job ID: `{job['job_id']}`",
+        f"- Issue: {job['issue_url']}",
+        f"- Base commit: `{job.get('base_sha') or 'N/A'}`",
+        f"- Status: `{job['status']}` (`{job['stage']}`)",
+        f"- Workflow: {job.get('workflow_url') or 'N/A'}",
+        f"- Model: {job.get('evidence', {}).get('model', 'N/A')}",
+    ]
+    evidence = job.get("evidence", {})
+    for label, field in (("Patch SHA-256", "patch_sha256"), ("Worker report SHA-256", "worker_report_sha256")):
+        if evidence.get(field):
+            lines.append(f"- {label}: `{evidence[field]}`")
+    if job.get("failed_stage"):
+        lines.append(f"- Failure: {job.get('failure_category', '')} / {job['failed_stage']}")
+    if job.get("error"):
+        lines.append(f"- Diagnostic: {job['error']}")
+
+    def append_block(title, body, language="text"):
+        fence = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", body)), default=0))
+        lines.extend(("", f"## {title}", "", fence + language, body or "No output", fence))
+
+    for name, key in (("Original suite", "baseline_tests"), ("Failing reproduction", "before_tests"),
+                      ("Patched suite and regressions", "after_tests")):
+        test = job.get(key, {})
+        append_block(name, f"{test.get('status', 'not_run')}\n{test.get('summary', '')}")
+    independent = job.get("evidence", {}).get("independent_regression")
+    if independent:
+        for title, key in (("Independent original suite", "baseline"),
+                           ("Independent failing reproduction", "before"),
+                           ("Independent patched suite", "after")):
+            if key in independent:
+                append_block(title, independent[key].get("output", ""))
+    append_block("Model diff", job.get("patch") or "", "diff")
+    return redact_secrets("\n".join(lines) + "\n")
 
 
 def make_handler(
@@ -439,13 +569,93 @@ def make_handler(
     quota: PersistentDailyQuota,
     *,
     max_concurrent_jobs: int = 3,
-    allowed_target: tuple[str, str, int] | None = DEMO_TARGET,
+    allowed_target: tuple[str, str, int] | None = None,
     issue_resolver: Callable = resolve_issue_and_base_sha,
     verifier_dispatcher: Callable = dispatch_remote_verification,
     result_poller: Callable = poll_and_fetch_result,
+    allowed_targets: frozenset | None = DEMO_TARGETS,
 ):
     """Build HTTP request handler with bounded concurrency and per-job authorization."""
     concurrency_sem = threading.BoundedSemaphore(value=max_concurrent_jobs)
+
+    def work(job: dict, resume: bool = False) -> None:
+        job_id = job["job_id"]
+        owner, repo = job["repo"].split("/")
+        number = job["issue_number"]
+        workflow_url = job["workflow_url"]
+        try:
+            if resume:
+                base_sha, run_id = job["base_sha"], job["workflow_run_id"]
+            else:
+                store.update(job_id, status="running", stage="resolving_base_sha", progress=15)
+                title, base_sha = issue_resolver(owner, repo, number)
+                store.update(job_id, issue_title=title, base_sha=base_sha,
+                             stage="dispatching_github_actions", progress=35)
+                dispatched, workflow_url = verifier_dispatcher(owner, repo, number, base_sha, job_id)
+                if not dispatched:
+                    raise RuntimeError("GitHub Actions did not accept the dispatch")
+                run_url = f"https://github.com/{RUNNER_REPO}/actions/runs/"
+                match = re.fullmatch(re.escape(run_url) + r"([1-9][0-9]*)", workflow_url)
+                run_id = int(match[1]) if match else None
+                store.update(job_id, status="verifying", stage="polling_github_actions", progress=55,
+                             workflow_dispatched=True, workflow_url=workflow_url, workflow_run_id=run_id)
+
+            def remember_run(identified_run):
+                store.update(job_id, workflow_run_id=identified_run,
+                             workflow_url=f"https://github.com/{RUNNER_REPO}/actions/runs/{identified_run}")
+
+            evidence = result_poller(
+                RUNNER_REPO, job_id, target_repo=job["repo"], base_sha=base_sha, issue_number=number,
+                run_id=run_id, github_token=os.getenv("GITHUB_TOKEN", ""),
+                deadline_seconds=int(os.getenv("REPOPILOT_JOB_DEADLINE_SECONDS", "1800")),
+                on_progress=lambda stage, percent: store.update(job_id, stage=stage, progress=percent),
+                on_run=remember_run,
+            )
+            outcome = evidence.get("outcome", "")
+            store.update(
+                job_id, status="completed" if outcome == "verified_in_sandbox" else "failed",
+                stage=outcome or "verification_finished", progress=100, outcome=outcome,
+                failed_stage=evidence.get("failed_stage", ""), failure_category=evidence.get("failure_category", ""),
+                error=evidence.get("error", ""), patch=evidence.get("patch", ""),
+                baseline_exit_code=evidence.get("baseline", {}).get("exit_code"),
+                baseline_tests=summarize_test(evidence.get("baseline", {})),
+                before_tests=summarize_test(evidence.get("before_tests", {})),
+                after_tests=summarize_test(evidence.get("after_tests", {})),
+                model_generated_proposal=evidence.get("model_generated_proposal") is True,
+                workflow_run_id=evidence.get("workflow_run_id"),
+                workflow_url=evidence.get("workflow_url") or workflow_url, evidence=evidence,
+            )
+        except GitHubRequestError as exc:
+            print(json.dumps({"event": "github_request_failed", "job_id": job_id,
+                              "operation": exc.operation, "status_code": exc.status_code,
+                              "github_request_id": exc.request_id}), file=sys.stderr, flush=True)
+            hint = ""
+            if exc.status_code == 401:
+                hint = " Replace the expired or invalid server GitHub token."
+            elif exc.status_code in (403, 404):
+                hint = " Check repository access, Issues/Contents read, and Actions read/write on the server token."
+            elif exc.status_code == 422:
+                hint = " Check that the workflow is enabled on main and accepts this fixture's inputs."
+            store.update(job_id, status="failed", stage="error", progress=100,
+                         failed_stage=exc.operation, failure_category="setup", error=str(exc) + hint)
+        except TimeoutError:
+            store.update(job_id, status="failed", stage="error", progress=100, failure_category="setup",
+                         error="GitHub Actions polling deadline reached (TimeoutError). Check the workflow run for late results.")
+        except FileNotFoundError:
+            store.update(job_id, status="failed", stage="error", progress=100, failure_category="setup",
+                         error="GitHub Actions finished without a retained artifact. Check the workflow logs.")
+        except Exception as exc:
+            store.update(job_id, status="failed", stage="error", progress=100, failure_category="setup",
+                         error=f"Remote verification could not load evidence ({type(exc).__name__}). Review the workflow logs.")
+        finally:
+            concurrency_sem.release()
+
+    for pending in store.pending():
+        if pending["workflow_dispatched"] and concurrency_sem.acquire(blocking=False):
+            threading.Thread(target=work, args=(pending, True), daemon=True).start()
+        else:
+            store.update(pending["job_id"], status="failed", stage="interrupted", progress=100,
+                         failure_category="setup", error="The service restarted. Check GitHub Actions before retrying.")
 
     class RepoPilotHandler(BaseHTTPRequestHandler):
         server_version = "RepoPilotSpace/2.3"
@@ -458,7 +668,7 @@ def make_handler(
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'self'; frame-ancestors 'self' https://huggingface.co; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'",
+                "default-src 'self'; frame-ancestors 'self' https://huggingface.co; style-src 'self' 'unsafe-inline'; script-src 'self'",
             )
 
         def _send_json(self, code: int, payload: dict, extra_headers: dict | None = None) -> None:
@@ -492,11 +702,12 @@ def make_handler(
             parsed = urlparse(self.path)
             path = parsed.path
 
-            if path in ("/", "/index.html"):
-                content = (_STATIC_DIR / "index.html").read_bytes()
+            if path in ("/", "/index.html", "/static/repair.js"):
+                script = path == "/static/repair.js"
+                content = (_STATIC_DIR / ("repair.js" if script else "index.html")).read_bytes()
                 self.send_response(200)
                 self._send_security_headers()
-                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Type", ("text/javascript" if script else "text/html") + "; charset=utf-8")
                 self.send_header("Content-Length", str(len(content)))
                 self.end_headers()
                 self.wfile.write(content)
@@ -538,15 +749,30 @@ def make_handler(
                             {"Content-Disposition": f'attachment; filename="repopilot-{job_id}.json"'},
                         )
                         return
-                    md = format_markdown_report(job).encode("utf-8")
+                    if fmt not in ("md", "diff"):
+                        self._send_json(400, {"error": "Report format must be md, json or diff"})
+                        return
+                    if fmt == "diff":
+                        patch = job.get("patch") or ""
+                        if not patch:
+                            self._send_json(404, {"error": "This run has no downloadable patch"})
+                            return
+                        data = patch.encode("utf-8")
+                        expected = job.get("evidence", {}).get("patch_sha256")
+                        if expected and hashlib.sha256(data).hexdigest() != expected:
+                            self._send_json(409, {"error": "Patch checksum does not match the recorded evidence"})
+                            return
+                    else:
+                        data = format_markdown_report(job).encode("utf-8")
+                    media_type = "text/plain" if fmt == "diff" else "text/markdown"
                     self.send_response(200)
                     self._send_security_headers()
                     self.send_header("Cache-Control", "no-store")
-                    self.send_header("Content-Type", "text/markdown; charset=utf-8")
-                    self.send_header("Content-Disposition", f'attachment; filename="repopilot-{job_id}.md"')
-                    self.send_header("Content-Length", str(len(md)))
+                    self.send_header("Content-Type", f"{media_type}; charset=utf-8")
+                    self.send_header("Content-Disposition", f'attachment; filename="repopilot-{job_id}.{fmt}"')
+                    self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
-                    self.wfile.write(md)
+                    self.wfile.write(data)
                     return
                 if len(parts) == 3:
                     self._send_json(200, job)
@@ -560,6 +786,9 @@ def make_handler(
                 return
             if not verify_access_token(self.headers):
                 self._send_json(401, {"error": "Valid X-RepoPilot-Token required"})
+                return
+            if not os.getenv("GITHUB_TOKEN"):
+                self._send_json(503, {"error": "Configure the server GitHub Actions token before requesting a run"})
                 return
             allowed, retry_after = limiter.allow(self._client_ip())
             if not allowed:
@@ -583,8 +812,10 @@ def make_handler(
                 self._send_json(400, {"error": "Invalid issue request"})
                 return
 
-            if allowed_target is not None and (owner, repo, number) != allowed_target:
-                self._send_json(403, {"error": "Use the calculator fixture linked above"})
+            target = (owner, repo, number)
+            if ((allowed_targets is not None and target not in allowed_targets)
+                    or (allowed_target is not None and target != allowed_target)):
+                self._send_json(403, {"error": "Hosted repairs support calculator issue #1 and invoice issue #3"})
                 return
             if not concurrency_sem.acquire(blocking=False):
                 self._send_json(503, {"error": "Server at max concurrent job capacity; retry shortly"})
@@ -600,73 +831,17 @@ def make_handler(
                 self._send_json(429, {"error": "Daily global execution quota reached"})
                 return
 
-            job, job_secret = store.create(f"https://github.com/{owner}/{repo}/issues/{number}", owner, repo, number)
+            try:
+                job, job_secret = store.create(
+                    f"https://github.com/{owner}/{repo}/issues/{number}", owner, repo, number
+                )
+            except sqlite3.Error:
+                concurrency_sem.release()
+                self._send_json(503, {"error": "Run history storage is unavailable"})
+                return
             job_id = job["job_id"]
 
-            def _worker() -> None:
-                try:
-                    store.update(job_id, status="running", stage="resolving_base_sha", progress=15)
-                    title, base_sha = issue_resolver(owner, repo, number)
-                    store.update(job_id, issue_title=title, base_sha=base_sha, stage="dispatching_github_actions", progress=35)
-
-                    dispatched, workflow_url = verifier_dispatcher(owner, repo, number, base_sha, job_id)
-                    store.update(
-                        job_id,
-                        status="verifying",
-                        stage="polling_github_actions",
-                        progress=55,
-                        workflow_dispatched=dispatched,
-                        workflow_url=workflow_url,
-                    )
-
-                    runner_repo = RUNNER_REPO
-                    token = os.getenv("GITHUB_TOKEN", "")
-                    verified = result_poller(
-                        runner_repo,
-                        job_id,
-                        target_repo=f"{owner}/{repo}",
-                        base_sha=base_sha,
-                        github_token=token,
-                        deadline_seconds=int(os.getenv("REPOPILOT_JOB_DEADLINE_SECONDS", "600")),
-                        on_progress=lambda st, pct: store.update(job_id, stage=st, progress=pct),
-                    )
-                    outcome = str(verified.get("outcome") or "")
-                    before = verified.get("before_tests") or {}
-                    after = verified.get("after_tests") or {}
-                    final_status = "completed" if outcome == "verified_in_sandbox" else "failed"
-                    store.update(
-                        job_id,
-                        status=final_status,
-                        stage=outcome or "verification_finished",
-                        progress=100,
-                        outcome=outcome,
-                        failed_stage=str(verified.get("failed_stage") or ""),
-                        baseline_exit_code=(verified.get("baseline") or {}).get("exit_code"),
-                        model_generated_proposal=verified.get("model_generated_proposal") is True,
-                        patch=str(verified.get("patch") or ""),
-                        workflow_run_id=verified.get("workflow_run_id"),
-                        workflow_url=str(verified.get("workflow_url") or workflow_url),
-                        before_tests={
-                            "status": f"exit_{before.get('exit_code')}",
-                            "summary": redact_secrets(str(before.get("output") or ""))[:600],
-                        },
-                        after_tests={
-                            "status": f"exit_{after.get('exit_code')}",
-                            "summary": redact_secrets(str(after.get("output") or ""))[:600],
-                        },
-                    )
-                except Exception as exc:
-                    store.update(
-                        job_id,
-                        status="failed",
-                        stage="error",
-                        progress=100,
-                        error=f"Remote verification failed ({type(exc).__name__})",
-                    )
-                finally:
-                    concurrency_sem.release()
-
-            threading.Thread(target=_worker, daemon=True).start()
+            threading.Thread(target=work, args=(job,), daemon=True).start()
             response_payload = dict(job)
             response_payload["job_token"] = job_secret
             self._send_json(202, response_payload)
@@ -676,13 +851,14 @@ def make_handler(
 
 def main() -> None:
     port = int(os.getenv("PORT", "7860"))
-    store = JobStore(max_jobs=100)
+    state_dir = Path(os.getenv("REPOPILOT_STATE_DIR", "/tmp/repopilot"))
+    store = JobStore(max_jobs=100, state_path=state_dir / "jobs.sqlite3")
     limiter = RateLimiter(
         max_requests=int(os.getenv("REPOPILOT_RATE_LIMIT_MAX", "5")),
         window_seconds=int(os.getenv("REPOPILOT_RATE_LIMIT_WINDOW", "600")),
     )
     quota = PersistentDailyQuota(
-        state_path=Path(os.getenv("REPOPILOT_QUOTA_PATH", "/tmp/repopilot_quota.json")),
+        state_path=Path(os.getenv("REPOPILOT_QUOTA_PATH", str(state_dir / "quota.json"))),
         max_daily_jobs=int(os.getenv("REPOPILOT_DAILY_QUOTA", "50")),
     )
     server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(store, limiter, quota))

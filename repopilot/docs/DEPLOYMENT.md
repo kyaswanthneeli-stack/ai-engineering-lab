@@ -1,8 +1,8 @@
-# RepoPilot 2.2.0 stable deployment guide
+# RepoPilot deployment guide
 
-This is an **operator-supervised CLI**, not an always-on hosted web service.
-The container below is for read-only commands. Model-driven patching and
-Docker verification require a separate disposable operator worker.
+Use a trusted Linux cloud worker for full CLI repairs. The operator-hosted
+candidate interface delegates both supported fixtures to GitHub Actions.
+See the [hosted guide](../hf_space/README.md) for credentials and deployment.
 
 ## Deployment modes
 
@@ -10,6 +10,7 @@ Docker verification require a separate disposable operator worker.
 |---|---|---|
 | OCI / GHCR CLI image | Show help, static Python indexing, static import graph, render offline evidence | No Docker socket, no live repair verification, no unattended PRs |
 | Host Python wheel + trusted Docker worker | `doctor --live`, public issue retrieval, pinned checkout, real model proposal, restricted Docker verification, human-approved draft PR | Never run user/model commands or automatically merge PRs |
+| Hosted Docker web service | Authenticate an operator, dispatch the calculator or invoice case, and download evidence | Keep the Docker socket and PR credentials out of this service |
 | GitHub Pages | Existing static recruiter dashboard and examples | No backend API, no model inference, no writable storage |
 
 ### Prerequisites
@@ -66,7 +67,9 @@ The published v2.2.0 image is `ghcr.io/kyaswanthneeli-stack/repopilot:sha-5669ea
 ## B. Full, human-supervised repair on a trusted operator worker
 
 ```bash
-cd repopilot
+git clone https://github.com/kyaswanthneeli-stack/ai-engineering-lab.git
+cd ai-engineering-lab/repopilot
+git checkout --detach REVIEWED_COMMIT
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install --no-deps .
@@ -110,11 +113,31 @@ python -m repopilot.cli run-pinned \
 ```
 
 Inspect `.runs/run-001/run.json`, `proposal.json`, `verification.json` and
-`dashboard.html`. Check before/after test logs; a model's self-assessment is
+`patch.diff` and `dashboard.html`. Compare `sha256sum .runs/run-001/patch.diff`
+with `patch_sha256` in `run.json`. Check before/after test logs; a model's self-assessment is
 not verification. Only after **human review** of the exact proposal and
 verification evidence should a restricted-scope token be supplied to the
 separate `draft-pr --approve I_APPROVE_DRAFT_PR` command. Never give GitHub
-write credentials to the Docker test container.
+write credentials to the Docker test container. The base commit in a pinned
+report must still match the default branch at publication time. Rerun
+verification if it moved. The historical invoice demo is already fixed on
+`main`; its archived report serves as a replay and a draft PR is unnecessary.
+
+To publish an eligible reviewed proposal from its clean, pinned checkout:
+
+```bash
+python -m repopilot.cli draft-pr /path/to/verified/source \
+  .runs/run-001/proposal.json .runs/run-001/run.json \
+  --remote kyaswanthneeli-stack/ai-engineering-lab \
+  --repo-subdir PATH_INSIDE_REPOSITORY \
+  --approve I_APPROVE_DRAFT_PR
+```
+
+Set the publisher's `GITHUB_TOKEN` separately with Contents and Pull requests
+write access on the target repository. The hosted service uses a narrower
+token without those permissions. For hosted bundles, extract
+`evidence.proposal` and `evidence.verification_report` into separate files
+after checking the report's outcome and patch digest.
 
 ## C. CI, registry publishing and provenance
 
@@ -145,3 +168,42 @@ Authenticated API / tenant isolation, queue durability, rate limits, supply
 chain scanning, observability, disaster recovery drills, live deployment
 availability measurements, and a higher independent real-issue solve rate
 are **not** demonstrated by this stable CLI release. Do not claim these exist.
+
+## Next-phase production checklist
+
+1. Review the development CI, real invoice replay, and draft release PR.
+   Record the exact approved code commit. Check that the hosted worker's
+   `main` dispatch ref contains the reviewed verifier before any promotion.
+2. Reuse the existing free service. Confirm its assigned hostname in the
+   Render dashboard and record the successful deploy commit. Check HTTPS
+   `/health` for authentication, configured GitHub Actions, and remote-only
+   execution. An unauthenticated job POST should return HTTP 401.
+3. Start a fresh invoice issue #3 run from the production UI with the
+   operator token. Download the JSON report, exact patch and Markdown. Save
+   the matching raw worker result from the Actions run linked in the UI.
+4. Verify the matching artifacts from the `repopilot/` directory:
+
+   ```bash
+   python ci/check_hosted_download.py browser.json repopilot-result-JOB_ID.json invoice.patch
+   ```
+
+   Check that the original tests passed, only submitted reproduction tests
+   failed before patching, the same tests passed afterward, and the
+   independent invoice suite passed on the identical patch.
+5. Preserve the production URL, deployed commit, fresh run ID, and exact
+   downloads as release evidence. In the release PR, save the browser JSON
+   as `evidence/v2.3-render-browser.json` and the base64-encoded downloaded
+   diff as `evidence/v2.3-render-invoice.patch.b64`. Save a JSON record at
+   `evidence/v2.3-render-verification.json` with `url`, `deployed_commit`,
+   `workflow_run_id` (number), and `job_id`. The release workflow downloads
+   the original result from GitHub Actions and checks it against these files.
+   Confirm the release gate accepts the production evidence before manually
+   starting a stable release. The CI
+   browser replay runs on an Actions runner and does not establish the
+   production deployment's behavior. The release gate checks the retained
+   production record and GitHub metadata. The operator must verify the
+   deployed commit and actual origin in Render.
+6. Publish a generated repair draft only after reviewing the exact test and
+   patch and supplying explicit approval. The invoice fixture is already
+   fixed upstream, so use its replay as evidence without opening a duplicate
+   repair.

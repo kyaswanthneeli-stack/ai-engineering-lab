@@ -1,7 +1,7 @@
-# RepoPilot architecture — 2.2.0rc1
+# RepoPilot architecture
 
-RepoPilot is a **human-supervised Python CLI workflow**. It does not run as
-a public web API or accept unattended internet traffic.
+RepoPilot provides a human-supervised Python CLI and an operator-authenticated
+hosted interface for two public fixtures.
 
 ```mermaid
 flowchart TD
@@ -19,6 +19,30 @@ flowchart TD
   H -->|Yes| G[Scoped GitHub API draft PR]
   G --> Z[Manual repository review and merge]
 ```
+
+## Hosted execution
+
+```mermaid
+flowchart TD
+  B[Operator browser] --> W[Python web server]
+  W --> S[(SQLite job history)]
+  W --> A[GitHub Actions dispatch]
+  A --> P[Pinned checkout and model proposal]
+  P --> D[Restricted Docker verification]
+  D --> E[GitHub Actions evidence artifact]
+  E --> W
+```
+
+The browser supplies the operator credential and, on reads, the per-job
+credential. The web server resolves and pins the issue, dispatches the
+project-owned workflow, and records the returned run ID. It supports older
+204 dispatch responses by correlating the run name with the generated job ID.
+The worker has read-only repository permissions. It verifies the invoice model
+patch twice against the buggy historical commit, once with the model's new
+test and once with independent regression tests. It checks both edited file
+paths before accepting the invoice case. The serving process checks the job,
+repository, issue, base SHA, patch hash, and test evidence before reporting
+success. The Actions artifact is the durable result on ephemeral hosts.
 
 ## Trust boundaries
 
@@ -53,10 +77,10 @@ v9 SWE-bench Lite result: **1/12 selected resolved**. Official evaluator
 provenance and submitted/evaluated/selected denominators are reported
 separately from model-generation success.
 
-## Planned future extensions (not present)
+## General hosting limitations
 
-A production hosted service would require authenticated API ingress,
-per-user authorization, quotas, durable queues, distributed workers,
+A general hosted service would require per-user account isolation,
+durable queueing across independent instances, distributed workers,
 sandbox isolation beyond a shared Docker daemon, secrets management,
 disaster recovery, security scanning, service observability and reliable
 performance on a larger independent benchmark. Do not advertise these
@@ -148,8 +172,27 @@ with only bounded temporary Matplotlib configuration writes. Both new features
 default to off. Their replay workflow compares identical issue-text hashes,
 source pins and preserved proposals, without a model or official evaluator.
 
-## Hosted calculator verification
+## Verification evidence
 
-The [Render dashboard](https://repopilot-cloud-93yw.onrender.com/) requires an operator token to start a repair. It pins the source commit, dispatches the calculator workflow on GitHub Actions, and retrieves the result artifact for that job. The worker runs the model and restricted Docker tests. The hosted service reports the baseline, reproduction and patched results and the proposed diff. Review of the patch remains an operator decision.
+The restricted worker compares the verbose unittest identities in the baseline,
+reproduction and patched stages. Original tests must keep their status.
+New failing tests must come from the submitted reproduction module and appear
+in unittest's failure summary. The patched run must execute those same tests
+and pass the failures. Import errors, timeouts, skipped reproductions and
+incomplete or ambiguous test inventories cannot establish verification.
+This verifies an assertion-level behavioral regression under the supported
+runner. Human review determines whether the assertion faithfully describes
+the GitHub issue. The controlled invoice case also runs a separately authored
+acceptance suite against the same patch bytes.
 
-On November 30, 2026, the live health endpoint reported operator authentication enabled, GitHub Actions configured, and remote-only execution. The stable release also requires a verified hosted job with a matching Actions artifact.
+The browser can export the exact diff, a JSON report, and readable Markdown.
+The JSON distinguishes the source commit under repair from the Actions run
+that executed the worker. The patch SHA-256 identifies exact bytes, and
+`worker_report_sha256` identifies the raw result inside the Actions artifact.
+The browser attaches it when it receives that artifact. These digests catch
+mismatches. They do not replace authenticated access, the worker's trust
+boundary, or approval for publishing a repair PR.
+
+Context selection remains bounded. The proposal path prioritizes explicitly
+named source files and can extract a line-labelled excerpt near a named
+definition in a long module. The benchmark defaults are unchanged.

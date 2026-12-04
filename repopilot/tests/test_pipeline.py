@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from repopilot.pipeline import run_issue
+from repopilot.planner import ProviderError
 from repopilot.engine import execute
 from repopilot.sandbox import RunResult
 from repopilot.spec import IssueSpec
@@ -33,6 +34,22 @@ class PipelineTests(unittest.TestCase):
                 model_proposer=lambda *a: (_ for _ in ()).throw(RuntimeError("no provider")))
             self.assertEqual(result["outcome"],"failed")
             self.assertFalse(result["model_generated_proposal"])
+    def test_provider_failure_is_distinguished_from_patch_failure(self):
+        def unavailable(*args):
+            raise ProviderError("Model provider did not respond within 75s")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            report = run_issue(
+                root, "https://github.com/a/b/issues/2", root / "run",
+                issue_reader=lambda _: {"issue_id": "a/b#2", "text": "fix"},
+                model_proposer=unavailable,
+            )
+            self.assertEqual(report["failed_stage"], "model_proposal")
+            self.assertEqual(report["failure_category"], "setup")
+            self.assertIn("75s", report["error"])
+            self.assertFalse(report["model_generated_proposal"])
+
     def test_pipeline_renders_recorded_baseline_failure(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)/"repo"
@@ -99,9 +116,9 @@ class PipelineTests(unittest.TestCase):
             spec=IssueSpec.from_dict({**{k:getattr(SPEC,k) for k in ("issue_id","summary","test_path","reproduction_test","patch")},
                                      "issue_id":"a/b#2","test_command":list(SPEC.test_command)})
             verified={"outcome":"verified_in_sandbox","issue_id":"a/b#2",
-                "baseline":{"exit_code":0,"output":"Ran 1 test in 0.001s\n\nOK\n","timed_out":False},
-                "before":{"exit_code":1,"output":"FAIL: test_bug\nRan 2 tests in 0.001s\n","timed_out":False},
-                "after":{"exit_code":0,"output":"Ran 2 tests in 0.001s\n\nOK\n","timed_out":False},
+                "baseline":{"exit_code":0,"output":"test_existing (test_existing.Case.test_existing) ... ok\nRan 1 test in 0.001s\n\nOK\n","timed_out":False},
+                "before":{"exit_code":1,"output":"test_existing (test_existing.Case.test_existing) ... ok\ntest_bug (test_reproduction.Case.test_bug) ... FAIL\nFAIL: test_bug (test_reproduction.Case.test_bug)\nRan 2 tests in 0.001s\n","timed_out":False},
+                "after":{"exit_code":0,"output":"test_existing (test_existing.Case.test_existing) ... ok\ntest_bug (test_reproduction.Case.test_bug) ... ok\nRan 2 tests in 0.001s\n\nOK\n","timed_out":False},
                 "proposal_sha256":proposal_digest(spec)}
             api=FakeApi()
             result=publish_approved_draft(src,spec,verified,"a/b","I_APPROVE_DRAFT_PR",api=api,repo_subdir="nested")
@@ -117,6 +134,12 @@ class PipelineTests(unittest.TestCase):
             with self.assertRaisesRegex(PublishError,"already exists in the remote base"):
                 publish_approved_draft(src,spec,verified,"a/b","I_APPROVE_DRAFT_PR",api=api,repo_subdir="nested")
             self.assertFalse(any(method=="POST" for method,_,_ in api.calls))
+
+            api=FakeApi()
+            with self.assertRaisesRegex(PublishError, "moved since verification"):
+                publish_approved_draft(src, spec, {**verified, "base_sha": "a" * 40}, "a/b",
+                                       "I_APPROVE_DRAFT_PR", api=api, repo_subdir="nested")
+            self.assertFalse(any(method == "POST" for method, _, _ in api.calls))
 
             api=FakeApi()
             verified["before"]["timed_out"]=True

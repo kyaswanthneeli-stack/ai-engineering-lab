@@ -1,5 +1,6 @@
 """Validate narrow unified-diff input before git apply."""
 from pathlib import Path, PurePosixPath
+import os
 import re
 import subprocess
 
@@ -33,15 +34,26 @@ def validate_patch(patch: str):
         if not lines[3].startswith("@@ "):
             raise UnsafePatch("Expected a unified diff hunk")
 
+def git_apply(repo: Path, patch: str, *, check: bool):
+    # From a nested worktree, git apply silently skips paths outside its Git
+    # prefix. Treat the selected directory as the root of the candidate diff.
+    root = repo.resolve()
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(root.parent)}
+    return subprocess.run(
+        ["git", "apply", *(["--check"] if check else []), "-"],
+        input=patch, text=True, cwd=root, env=env, capture_output=True, timeout=10,
+    )
+
+
 def apply_patch(repo:Path,patch:str):
     validate_patch(patch)
     for a,_ in re.findall(r"(?m)^diff --git a/(.+?) b/(.+?)$",patch):
         f=repo/a
         if f.is_symlink() or not f.is_file() or not f.resolve().is_relative_to(repo.resolve()):
             raise UnsafePatch("Patch target not an existing regular file")
-    process=subprocess.run(["git","apply","--check","-"],input=patch,text=True,cwd=repo,capture_output=True,timeout=10)
+    process=git_apply(repo, patch, check=True)
     if process.returncode:
         raise UnsafePatch("git apply --check failed")
-    process=subprocess.run(["git","apply","-"],input=patch,text=True,cwd=repo,capture_output=True,timeout=10)
+    process=git_apply(repo, patch, check=False)
     if process.returncode:
         raise UnsafePatch("git apply failed")

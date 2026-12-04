@@ -7,6 +7,7 @@ import base64
 import json
 import os
 from pathlib import Path
+from hashlib import sha256
 import re
 import tempfile
 import urllib.error
@@ -16,7 +17,7 @@ from .spec import IssueSpec
 from .patches import validate_patch, apply_patch
 from .review import review_proposal
 from .integrity import proposal_digest
-from .test_evidence import check_verification_report
+from .test_evidence import check_verification_report, reproduction_module
 from .workspace import copy_workspace, WorkspaceError
 
 class PublishError(ValueError):
@@ -78,7 +79,7 @@ def publish_approved_draft(repo:Path,spec:IssueSpec,verification:dict,remote:str
     if verification.get("proposal_sha256")!=proposal_digest(spec):
         raise PublishError("Verification report does not match exact proposed patch and test")
     try:
-        check_verification_report(verification)
+        check_verification_report(verification, module=reproduction_module(spec.test_path))
     except ValueError as exc:
         raise PublishError("Verified fail-before/pass-after evidence required") from exc
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",remote):
@@ -92,6 +93,11 @@ def publish_approved_draft(repo:Path,spec:IssueSpec,verification:dict,remote:str
         if prefix.is_absolute() or ".." in prefix.parts or "\\\\" in repo_subdir:
             raise PublishError("Unsafe source subdirectory")
         repo_subdir=prefix.as_posix().strip("/")
+    if verification.get("repo_subdir", repo_subdir) != repo_subdir:
+        raise PublishError("Verified source subdirectory differs from the publication target")
+    patch_hash = sha256(spec.patch.encode()).hexdigest()
+    if verification.get("patch_sha256", patch_hash) != patch_hash:
+        raise PublishError("Verification patch checksum does not match")
     def remote_path(name):
         return (repo_subdir+"/"+name) if repo_subdir else name
     if len(targets)>10:
@@ -106,6 +112,8 @@ def publish_approved_draft(repo:Path,spec:IssueSpec,verification:dict,remote:str
         raise PublishError("Unsupported default branch")
     branch_info=api.call("GET","/git/ref/heads/"+default)
     base_sha=branch_info["object"]["sha"]
+    if verification.get("base_sha", base_sha) != base_sha:
+        raise PublishError("Default branch moved since verification. Verify again on its current commit.")
     with tempfile.TemporaryDirectory(prefix="repopilot-pr-") as td:
         root=Path(td)/"repo"
         try:
