@@ -4,7 +4,8 @@ The candidate adds a supervised two-fixture web runner. It pins the source,
 generates a model reproduction and patch, runs restricted Docker verification,
 and returns the original assertion failure, the original and patched suite
 results, and downloadable evidence. The invoice fixture also requires a
-separate six-test validation of both affected modules. The CLI supports pinned
+separate six-test validation of both affected modules. It can make one
+additional model attempt using recorded test failures. The CLI supports pinned
 public Python issues and a separate, explicitly approved draft PR command.
 
 Candidate CI artifacts include the wheel, Python source distribution,

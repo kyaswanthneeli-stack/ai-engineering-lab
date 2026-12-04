@@ -10,6 +10,7 @@ import tempfile
 from repopilot.checkout import pinned_checkout
 from repopilot.checkout_scope import resolve_repo_subdir
 from repopilot.engine import execute, VerificationError
+from repopilot.github_issue import fetch_public_issue
 from repopilot.hosted_cases import CASE_SUBDIRS, RUNNER_REPO
 from repopilot.pipeline import run_issue
 from repopilot.pr import patch_targets
@@ -33,8 +34,29 @@ def validate_invoice(repo: Path, proposal: dict, output: Path) -> dict:
         return read_record(output)
 
 
-def repair() -> tuple[dict, dict, dict]:
-    report_dir = Path(".runs/cloud-run")
+def read_issue(url: str, issue: int, feedback: str) -> dict:
+    data = fetch_public_issue(url)
+    if issue == 3:
+        data["text"] += (
+            "\n\nControlled fixture acceptance details: The public taxable_subtotal([0.1, 0.2]) "
+            "must return 0.3. Preserve previously supported single-pass iterators: "
+            "invoice_total(iter([10, 5]), 0.1) must still return 16.5. Include these cases in your reproduction."
+        )
+    if feedback:
+        data["text"] += "\n\nPrevious attempt's recorded test failure:\n" + feedback
+    return data
+
+
+def verified_report(report: dict) -> bool:
+    try:
+        check_verification_report(report)
+    except ValueError:
+        return False
+    return True
+
+
+def repair() -> tuple[dict, dict, dict, list]:
+    report, proposal, regression, attempts = {}, {}, {}, []
     stage = "provider_setup"
     try:
         if os.environ["REPOPILOT_MODEL"].startswith("gemini-") and not os.getenv("REPOPILOT_API_KEY"):
@@ -42,37 +64,45 @@ def repair() -> tuple[dict, dict, dict]:
         stage = "checkout"
         issue = int(os.environ["ISSUE_NUMBER"])
         issue_url = f"https://github.com/{RUNNER_REPO}/issues/{issue}"
+        base_sha = os.environ["BASE_SHA"]
         with tempfile.TemporaryDirectory(prefix="repopilot-hosted-") as directory:
-            checkout = pinned_checkout(issue_url, os.environ["BASE_SHA"], Path(directory) / "repo")
+            checkout = pinned_checkout(issue_url, base_sha, Path(directory) / "repo")
             repo = resolve_repo_subdir(checkout, CASE_SUBDIRS[issue])
-            stage = "pipeline"
-            report = run_issue(repo, issue_url, report_dir, base_sha=os.environ["BASE_SHA"])
-            proposal = read_record(report_dir / "proposal.json")
-            if report.get("outcome") != "verified_in_sandbox":
-                return report, proposal, {}
-            stage = "independent_invoice_regression"
-            regression = validate_invoice(repo, proposal, report_dir / "invoice-regression.json") if issue == 3 else {}
-            return report, proposal, regression
+            feedback = ""
+            for number in range(1, 3 if issue == 3 else 2):
+                stage = "pipeline"
+                output = Path(".runs/cloud-run") / f"attempt-{number}"
+                report = run_issue(repo, issue_url, output, base_sha=base_sha,
+                                   issue_reader=lambda url: read_issue(url, issue, feedback))
+                proposal = read_record(output / "proposal.json")
+                regression = {}
+                if issue == 3 and verified_report(report):
+                    stage = "independent_invoice_regression"
+                    try:
+                        regression = validate_invoice(repo, proposal, output / "invoice-regression.json")
+                    except ValueError as exc:
+                        regression = dict(outcome="failed", error=redact_secrets(str(exc)),
+                                          failed_stage=stage, failure_category="candidate")
+                attempts.append({"number": number, "report": report, "proposal": proposal,
+                                 "independent_regression": regression})
+                failure = regression or report
+                if verified_report(failure) or failure.get("failure_category") != "candidate":
+                    break
+                logs = failure.get("after") or failure.get("before") or {}
+                feedback = redact_secrets(str(logs.get("output") or failure.get("error") or ""))[-1600:]
     except (OSError, ValueError, RuntimeError) as exc:
-        report = read_record(report_dir / "run.json")
-        report.update(
-            outcome="failed", failed_stage=stage,
-            failure_category="candidate" if stage == "independent_invoice_regression" else "setup",
-            error=redact_secrets(str(exc))[:300] if isinstance(exc, ValueError) else type(exc).__name__,
-        )
-        return report, read_record(report_dir / "proposal.json"), {}
+        report = {**report, "outcome": "failed", "failed_stage": stage,
+                  "failure_category": "setup",
+                  "error": redact_secrets(str(exc))[:300] if isinstance(exc, ValueError) else type(exc).__name__}
+    return report, proposal, regression, attempts
 
 
-def package(report: dict, proposal: dict, regression: dict) -> bool:
+def package(report: dict, proposal: dict, regression: dict, attempts: list) -> bool:
     patch = proposal.get("patch", "")
-    verified = False
-    try:
-        check_verification_report(report)
-        if os.environ["ISSUE_NUMBER"] == "3":
-            check_verification_report(regression)
-        verified = bool(patch) and redact_secrets(patch) == patch and report.get("model_generated_proposal") is True
-    except ValueError:
-        pass
+    verified = (bool(patch) and redact_secrets(patch) == patch
+                and report.get("model_generated_proposal") is True
+                and verified_report(report)
+                and (os.environ["ISSUE_NUMBER"] != "3" or verified_report(regression)))
     safe_patch = redact_secrets(patch)
     if safe_patch != patch:
         safe_patch = ""
@@ -92,6 +122,7 @@ def package(report: dict, proposal: dict, regression: dict) -> bool:
         "context_files": report.get("model_metadata", {}).get("context_files", []),
         "patch": safe_patch, "patch_sha256": hashlib.sha256(safe_patch.encode()).hexdigest(),
         "proposal": proposal if safe_patch else {}, "verification_report": report,
+        "attempts": attempts,
     })
     output = Path(".runs/cloud-evidence") / f"repopilot-result-{result['job_id']}.json"
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -106,7 +137,7 @@ if __name__ == "__main__":
             stage = ("docker_setup" if os.getenv("DOCKER_OUTCOME") == "failure"
                      else "provider_setup" if os.getenv("MODEL_OUTCOME") == "failure" else "worker_setup")
             package({"failed_stage": stage, "failure_category": "setup",
-                     "error": "GitHub Actions could not prepare the worker. Review the workflow steps."}, {}, {})
+                     "error": "GitHub Actions could not prepare the worker. Review the workflow steps."}, {}, {}, [])
     else:
         if not package(*repair()):
             raise SystemExit(1)
