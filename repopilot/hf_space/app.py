@@ -28,6 +28,7 @@ _REPO_SRC = Path(__file__).resolve().parents[1] / "src"
 if _REPO_SRC.exists() and str(_REPO_SRC) not in sys.path:
     sys.path.insert(0, str(_REPO_SRC))
 
+from repopilot.hosted_cases import CASE_BASES, CASE_SUBDIRS, RUNNER_REPO
 from repopilot.inference_resilience import build_safe_opener
 from repopilot.security import redact_secrets, redact_secrets_recursive
 from repopilot.test_evidence import check_verification_report, test_count
@@ -39,9 +40,8 @@ _JOB_ID_RE = re.compile(r"^[a-f0-9]{16}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-RUNNER_REPO = "kyaswanthneeli-stack/ai-engineering-lab"
 DEMO_TARGET = (*RUNNER_REPO.split("/"), 1)
-DEMO_TARGETS = frozenset({DEMO_TARGET, (*RUNNER_REPO.split("/"), 3)})
+DEMO_TARGETS = frozenset((*RUNNER_REPO.split("/"), number) for number in CASE_SUBDIRS)
 GITHUB_VERSION = "2026-03-10"
 WORKFLOW = "repopilot-remote-issue-agent.yml"
 MODEL = "qwen2.5-coder:3b"
@@ -288,6 +288,8 @@ def resolve_issue_and_base_sha(
     if "pull_request" in issue_data:
         raise ValueError("Target URL is a Pull Request, not an Issue")
     title = redact_secrets(str(issue_data.get("title") or "")[:200])
+    if (owner, repo, number) in DEMO_TARGETS and number in CASE_BASES:
+        return title, CASE_BASES[number]
 
     repo_req = urllib.request.Request(
         f"https://api.github.com/repos/{owner}/{repo}",
@@ -320,12 +322,15 @@ def dispatch_remote_verification(
     *,
     github_token: str | None = None,
     opener=None,
+    workflow_ref: str = "main",
 ) -> tuple[bool, str]:
     """Dispatch GitHub Actions workflow with target_repo, issue_number, base_sha, and job_id."""
     token = github_token if github_token is not None else os.getenv("GITHUB_TOKEN", "")
     if ((owner, repo, number) not in DEMO_TARGETS or not _SHA_RE.fullmatch(base_sha)
             or not _JOB_ID_RE.fullmatch(job_id)):
         raise ValueError("The hosted demo only runs the calculator fixture and invoice fixture")
+    if base_sha != CASE_BASES.get(number, base_sha):
+        raise ValueError("The invoice fixture must use its original buggy commit")
     runner_repo = RUNNER_REPO
     workflow = WORKFLOW
     if not token:
@@ -333,7 +338,7 @@ def dispatch_remote_verification(
 
     url = f"https://api.github.com/repos/{runner_repo}/actions/workflows/{workflow}/dispatches"
     body = json.dumps({
-        "ref": "main",
+        "ref": workflow_ref,
         "inputs": {
             "provider": "ollama",
             "target_repo": f"{owner}/{repo}",

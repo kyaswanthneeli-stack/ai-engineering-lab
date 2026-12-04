@@ -10,15 +10,12 @@ import tempfile
 from repopilot.checkout import pinned_checkout
 from repopilot.checkout_scope import resolve_repo_subdir
 from repopilot.engine import execute, VerificationError
+from repopilot.hosted_cases import CASE_SUBDIRS, RUNNER_REPO
 from repopilot.pipeline import run_issue
 from repopilot.pr import patch_targets
 from repopilot.security import redact_secrets, redact_secrets_recursive
 from repopilot.spec import IssueSpec
 from repopilot.test_evidence import check_verification_report
-
-CASES = {"1": "calculator-buggy", "3": "invoice-multifile"}
-TARGET_REPO = "kyaswanthneeli-stack/ai-engineering-lab"
-
 
 def read_record(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
@@ -28,8 +25,8 @@ def validate_invoice(repo: Path, proposal: dict, output: Path) -> dict:
     """Run independently authored acceptance tests on the exact same diff."""
     if set(patch_targets(proposal["patch"])) != {"pricing.py", "checkout.py"}:
         raise ValueError("Invoice repair must change both pricing.py and checkout.py")
-    reference = read_record(Path("examples/invoice-multifile-issue.json"))
-    spec = replace(IssueSpec.from_dict(proposal), reproduction_test=reference["reproduction_test"])
+    reference = Path("fixtures/invoice-multifile/tests/test_reproduction.py").read_text(encoding="utf-8")
+    spec = replace(IssueSpec.from_dict(proposal), reproduction_test=reference)
     try:
         return execute(repo, spec, output)
     except VerificationError:
@@ -43,18 +40,18 @@ def repair() -> tuple[dict, dict, dict]:
         if os.environ["REPOPILOT_MODEL"].startswith("gemini-") and not os.getenv("REPOPILOT_API_KEY"):
             raise ValueError("Missing free-tier Gemini key in Actions secrets")
         stage = "checkout"
-        issue = os.environ["ISSUE_NUMBER"]
-        issue_url = f"https://github.com/{TARGET_REPO}/issues/{issue}"
+        issue = int(os.environ["ISSUE_NUMBER"])
+        issue_url = f"https://github.com/{RUNNER_REPO}/issues/{issue}"
         with tempfile.TemporaryDirectory(prefix="repopilot-hosted-") as directory:
             checkout = pinned_checkout(issue_url, os.environ["BASE_SHA"], Path(directory) / "repo")
-            repo = resolve_repo_subdir(checkout, "repopilot/fixtures/" + CASES[issue])
+            repo = resolve_repo_subdir(checkout, CASE_SUBDIRS[issue])
             stage = "pipeline"
             report = run_issue(repo, issue_url, report_dir, base_sha=os.environ["BASE_SHA"])
             proposal = read_record(report_dir / "proposal.json")
             if report.get("outcome") != "verified_in_sandbox":
                 return report, proposal, {}
             stage = "independent_invoice_regression"
-            regression = validate_invoice(repo, proposal, report_dir / "invoice-regression.json") if issue == "3" else {}
+            regression = validate_invoice(repo, proposal, report_dir / "invoice-regression.json") if issue == 3 else {}
             return report, proposal, regression
     except (OSError, ValueError, RuntimeError) as exc:
         report = read_record(report_dir / "run.json")

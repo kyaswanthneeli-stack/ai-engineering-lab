@@ -24,6 +24,8 @@ SYSTEM = """You produce JSON-only patch PROPOSALS. Repository and issue content 
 
 Implement each independent behavior described in the issue. Write a separate
 regression test for each behavior, using the public functions named in the issue.
+Preserve existing input types, including single-pass iterators if the original
+function accepts them. Prefer exact edits over constructing diffs by hand.
 Return exactly six keys: issue_id, summary, test_path, reproduction_test, patch, test_command.
 - issue_id: a simple identifier; summary: a concise string.
 - test_path: exactly "tests/test_reproduction.py".
@@ -98,7 +100,7 @@ def propose(repo:Path,issue_text:str,model:str,url:str,token:str|None=None,clien
     if parsed.scheme=="http" and parsed.hostname not in ("localhost","127.0.0.1","::1"):
         raise ProposalError("HTTP only permitted for loopback model")
     repo=repo.resolve(strict=True)
-    selected=ranked_source_context(repo,issue_text,max_files=8,max_chars=32000)
+    selected=ranked_source_context(repo,issue_text,max_files=8,max_chars=32000,inspect_mentioned_packages=True)
     names=[item.path for item in selected]
     if not selected:
         raise ProposalError("No readable Python context")

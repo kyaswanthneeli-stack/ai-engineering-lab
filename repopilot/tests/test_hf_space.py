@@ -151,7 +151,7 @@ class TestHuggingFaceSpace(unittest.TestCase):
                 opener.open.return_value = _FakeResp(body, code)
                 owner, repo = hf_app.RUNNER_REPO.split("/")
                 dispatched, url = hf_app.dispatch_remote_verification(
-                    owner, repo, 3, "a" * 40, "b" * 16, github_token="test", opener=opener
+                    owner, repo, 3, hf_app.CASE_BASES[3], "b" * 16, github_token="test", opener=opener
                 )
                 request = opener.open.call_args.args[0]
                 self.assertEqual(json.loads(request.data)["inputs"]["issue_number"], "3")
