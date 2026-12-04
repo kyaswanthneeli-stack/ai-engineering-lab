@@ -41,7 +41,8 @@ class HostedInvoiceCorrectionTests(unittest.TestCase):
         self.assertEqual(result.reproduction_test, self.proposal["reproduction_test"])
         self.assertEqual(set(patch_targets(result.patch)), {"pricing.py", "checkout.py"})
         self.assertTrue(metadata["reproduction_reused"])
-        self.assertEqual(model.call_count, 2)
+        self.assertEqual(model.call_count, 1)
+        self.assertIn("return round_money(subtotal + tax)", result.patch)
 
     def test_revision_rejects_changed_signature(self):
         response = {"choices": [{"message": {"content": '{"replacement":"def taxable_subtotal(): pass"}'}}]}

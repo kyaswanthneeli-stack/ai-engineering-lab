@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 
@@ -65,6 +66,13 @@ def revise_invoice(previous: dict, repo: Path, issue: str, model: str, url: str,
                         "Keep the subtotal and tax calculations. Round their combined value "
                         "with round_money before returning it."),
     }
+    # Carry forward the checkout edit from the model's original candidate.
+    # The observed failures are in pricing, and the combined patch still has to
+    # pass the fresh Docker run and independent invoice suite.
+    prior_checkout = next((section for section in re.split(r"(?m)(?=^diff --git )", spec.patch)
+                           if section and patch_targets(section) == ["checkout.py"]), "")
+    if prior_checkout:
+        del tasks["checkout.py"]
     edits, usage = [], []
     for name, (function, task) in tasks.items():
         source = (repo / name).read_text(encoding="utf-8")
@@ -92,11 +100,11 @@ def revise_invoice(previous: dict, repo: Path, issue: str, model: str, url: str,
             raise ValueError(f"Invalid model function replacement for {name}: {type(exc).__name__}") from exc
         edits.append({"path": name, "old": ast.get_source_segment(source, original), "new": replacement})
         usage.append(response.get("usage", {}))
-    combined = canonical_patch(repo, edits, allowed_files=set(tasks))
+    combined = prior_checkout + canonical_patch(repo, edits, allowed_files=set(tasks))
     if combined == spec.patch:
         raise ValueError("Model repeated the rejected invoice patch")
     return replace(spec, patch=combined), {
-        "model": model, "context_files": list(tasks), "provider_reported_usage_by_attempt": usage,
+        "model": model, "context_files": sorted(patch_targets(combined)), "provider_reported_usage_by_attempt": usage,
         "reproduction_reused": True, "guided_invoice_revision": True,
     }
 
