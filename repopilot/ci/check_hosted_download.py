@@ -5,10 +5,7 @@ import json
 from pathlib import Path
 
 from repopilot.hosted_cases import CASE_BASES, RUNNER_REPO
-from repopilot.integrity import proposal_digest
-from repopilot.pr import patch_targets
-from repopilot.spec import IssueSpec
-from repopilot.test_evidence import check_verification_report, reproduction_module
+from repopilot.hosted_evidence import check_worker_report
 
 
 def verify_download(browser: dict, worker_bytes: bytes, patch_bytes: bytes) -> dict:
@@ -39,18 +36,7 @@ def verify_download(browser: dict, worker_bytes: bytes, patch_bytes: bytes) -> d
         if (patch_bytes != worker["patch"].encode("utf-8") or browser["patch"] != worker["patch"]
                 or sha256(patch_bytes).hexdigest() != worker["patch_sha256"]):
             raise ValueError("Exact patch download or checksum does not match")
-        spec = IssueSpec.from_dict(worker["proposal"])
-        if spec.patch != worker["patch"] or set(patch_targets(spec.patch)) != {"checkout.py", "pricing.py"}:
-            raise ValueError("Invoice proposal must match the exact two-file patch")
-        verification = worker["verification_report"]
-        regression = worker["independent_regression"]
-        if (verification["proposal_sha256"] != proposal_digest(spec)
-                or not all(report.get("patch_sha256") == worker["patch_sha256"] for report in (verification, regression))
-                or any(verification[key] != worker[summary] for key, summary in
-                       (("baseline", "baseline"), ("before", "before_tests"), ("after", "after_tests")))):
-            raise ValueError("Tests are not bound to the same proposal and patch")
-        for report in (verification, regression):
-            check_verification_report(report, module=reproduction_module(spec.test_path))
+        check_worker_report(worker)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("Missing or malformed hosted evidence fields") from exc
     return {"workflow_run_id": run_id, "base_sha": worker["base_sha"],

@@ -34,6 +34,17 @@ def validate_patch(patch: str):
         if not lines[3].startswith("@@ "):
             raise UnsafePatch("Expected a unified diff hunk")
 
+def patch_targets(patch: str) -> list[str]:
+    validate_patch(patch)
+    return re.findall(r"(?m)^diff --git a/(.+?) b/\1$", patch)
+
+
+def validate_repair_targets(patch: str) -> None:
+    """Application repairs must leave the discovered unittest suite intact."""
+    if any(PurePosixPath(name).parts[0] == "tests" for name in patch_targets(patch)):
+        raise UnsafePatch("Repair patch cannot change files under tests/")
+
+
 def git_apply(repo: Path, patch: str, *, check: bool):
     # From a nested worktree, git apply silently skips paths outside its Git
     # prefix. Treat the selected directory as the root of the candidate diff.

@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import time
 from .context import index_python
-from .patches import apply_patch, UnsafePatch
+from .patches import apply_patch, UnsafePatch, validate_repair_targets
 from .sandbox import SandboxSetupError, run_tests
 from .spec import IssueSpec
 from .test_evidence import check_reproduction_evidence, check_three_stage_evidence, reproduction_module
@@ -52,6 +52,11 @@ def execute(repo:Path,spec:IssueSpec,output:Path,timeout:int=30,runner=run_tests
         if result.timed_out or result.exit_code in (125, 126, 127, 137):
             raise failure(failed_stage, "Docker runtime failed or exceeded its limits. Check the test log and image.", "setup")
         return result
+
+    try:
+        validate_repair_targets(spec.patch)
+    except UnsafePatch as exc:
+        raise failure("patch_validation", str(exc)) from exc
 
     with tempfile.TemporaryDirectory(prefix="repopilot-") as temp:
         work=Path(temp)/"repo"

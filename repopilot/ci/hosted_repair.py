@@ -16,6 +16,7 @@ from repopilot.edit_plan import canonical_patch
 from repopilot.engine import execute, VerificationError
 from repopilot.github_issue import fetch_public_issue
 from repopilot.hosted_cases import CASE_SUBDIRS, RUNNER_REPO
+from repopilot.hosted_evidence import check_worker_report
 from repopilot.pipeline import run_issue
 from repopilot.planner import request_model_json
 from repopilot.pr import patch_targets
@@ -191,6 +192,13 @@ def package(report: dict, proposal: dict, regression: dict, attempts: list) -> b
         "proposal": proposal if safe_patch else {}, "verification_report": report,
         "attempts": attempts,
     })
+    if verified:
+        try:
+            check_worker_report(result)
+        except ValueError as exc:
+            verified = False
+            result.update(outcome="failed_verification", failed_stage="artifact_validation",
+                          failure_category="candidate", error=str(exc))
     output = Path(".runs/cloud-evidence") / f"repopilot-result-{result['job_id']}.json"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
