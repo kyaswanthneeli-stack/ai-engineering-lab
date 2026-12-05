@@ -17,8 +17,12 @@ python -m venv "$clean_env"
 )
 git -C .. archive --format=tar.gz --prefix=repopilot-candidate/ \
   --output="$PWD/$output/repopilot-hosted-source-$short_revision.tar.gz" "$revision" \
-  render.yaml .github/workflows/repopilot.yml .github/workflows/repopilot-remote-issue-agent.yml \
-  .github/workflows/repopilot-deploy-space.yml repopilot
+  render.yaml .github/workflows repopilot
+tar -xzf "$output/repopilot-hosted-source-$short_revision.tar.gz" -C "$clean_env"
+(
+  cd "$clean_env/repopilot-candidate/repopilot"
+  "$clean_env/bin/python" -m unittest discover -s tests -q
+)
 printf '%s\n' "$revision" > "$output/COMMIT"
 (
   cd "$output"

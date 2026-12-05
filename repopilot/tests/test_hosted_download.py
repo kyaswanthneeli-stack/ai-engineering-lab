@@ -39,3 +39,14 @@ class HostedDownloadTests(unittest.TestCase):
         self.worker["independent_regression"]["patch_sha256"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "same proposal and patch"):
             verify_download(self.report, self.bundle(), self.patch)
+
+
+    def test_rejects_verified_report_for_a_different_source_revision(self):
+        self.worker["verification_report"]["base_sha"] = "0" * 40
+        with self.assertRaisesRegex(ValueError, "original issue, tests and patch"):
+            verify_download(self.report, self.bundle(), self.patch)
+
+    def test_rejects_legacy_totals_when_full_verification_is_missing(self):
+        self.worker.pop("verification_report")
+        with self.assertRaisesRegex(ValueError, "Missing or malformed verified worker evidence"):
+            verify_download(self.report, self.bundle(), self.patch)

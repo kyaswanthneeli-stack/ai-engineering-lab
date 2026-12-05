@@ -31,7 +31,8 @@ if _REPO_SRC.exists() and str(_REPO_SRC) not in sys.path:
 from repopilot.hosted_cases import CASE_BASES, CASE_SUBDIRS, RUNNER_REPO
 from repopilot.inference_resilience import build_safe_opener
 from repopilot.security import redact_secrets, redact_secrets_recursive
-from repopilot.test_evidence import check_verification_report, test_count
+from repopilot.hosted_evidence import check_worker_report
+from repopilot.test_evidence import test_count
 
 _ISSUE_URL_RE = re.compile(
     r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/([1-9][0-9]{0,7})/?$"
@@ -175,10 +176,6 @@ class JobStore:
                 "INSERT INTO jobs VALUES (?, ?, ?)",
                 (job_id, hashlib.sha256(job_secret.encode()).hexdigest(), json.dumps(record)),
             )
-            self._db.execute(
-                "DELETE FROM jobs WHERE id IN (SELECT id FROM jobs ORDER BY rowid DESC LIMIT -1 OFFSET ?)",
-                (self.max_jobs,),
-            )
         return record, job_secret
 
     def authorize(self, job_id: str, provided_secret: str) -> bool:
@@ -196,6 +193,12 @@ class JobStore:
             record = json.loads(row[0])
             record.update(redact_secrets_recursive(fields), updated_at=int(time.time()))
             self._db.execute("UPDATE jobs SET record = ? WHERE id = ?", (json.dumps(record), job_id))
+            if record["status"] in ("completed", "failed"):
+                self._db.execute(
+                    "DELETE FROM jobs WHERE id IN (SELECT id FROM jobs "
+                    "WHERE json_extract(record, '$.status') IN ('completed','failed') "
+                    "ORDER BY rowid DESC LIMIT -1 OFFSET ?)", (self.max_jobs,)
+                )
             return record
 
     def get(self, job_id: str) -> dict | None:
@@ -416,10 +419,28 @@ def poll_and_fetch_result(
     end_time = started + deadline_seconds
     completed_at = None
 
+    def read(url, operation, client, *, size, timeout):
+        # Retry only idempotent reads. Dispatch is a POST and may already
+        # have succeeded when a network failure occurs.
+        for attempt in range(3):
+            remaining = end_time - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("GitHub Actions exceeded the polling deadline")
+            request = urllib.request.Request(url, headers=headers)
+            try:
+                with _open_github(client, request, operation=operation,
+                                  timeout=min(timeout, remaining)) as response:
+                    return response.read(size)
+            except GitHubRequestError as exc:
+                if exc.status_code not in (429, 500, 502, 503, 504) or attempt == 2:
+                    raise
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                if attempt == 2:
+                    raise
+            time.sleep(min(poll_interval, max(0, end_time - time.monotonic())))
+
     def get_json(url, operation):
-        request = urllib.request.Request(url, headers=headers)
-        with _open_github(client, request, operation=operation, timeout=15) as response:
-            return json.loads(response.read(500_000))
+        return json.loads(read(url, operation, client, size=500_000, timeout=15))
 
     while time.monotonic() < end_time:
         if run_id is None:
@@ -459,11 +480,13 @@ def poll_and_fetch_result(
                 artifact_id = matching[0].get("id")
                 if type(artifact_id) is not int or artifact_id <= 0:
                     raise ValueError("Invalid artifact id")
-                request = urllib.request.Request(f"{api_root}/artifacts/{artifact_id}/zip", headers=headers)
-                with _open_github(dl_client, request, operation="artifact_download", timeout=30) as response:
-                    zip_bytes = response.read(2_000_001)
+                zip_bytes = read(f"{api_root}/artifacts/{artifact_id}/zip", "artifact_download",
+                                 dl_client, size=2_000_001, timeout=30)
                 if len(zip_bytes) > 2_000_000:
                     raise ValueError("Verification artifact exceeded 2 MB cap")
+                digest = matching[0].get("digest")
+                if digest and digest != "sha256:" + hashlib.sha256(zip_bytes).hexdigest():
+                    raise ValueError("GitHub Actions archive checksum does not match")
                 with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
                     target_name = f"{artifact_name}.json"
                     if target_name not in archive.namelist():
@@ -485,25 +508,7 @@ def poll_and_fetch_result(
                     if (run.get("conclusion") != "success"
                             or payload.get("model_generated_proposal") is not True or not patch):
                         raise ValueError("Artifact could not establish a verified model repair")
-                    check_verification_report({
-                        "outcome": "verified_in_sandbox", "baseline": payload.get("baseline"),
-                        "before": payload.get("before_tests"), "after": payload.get("after_tests"),
-                    })
-                    verification = payload.get("verification_report")
-                    if isinstance(verification, dict):
-                        check_verification_report(verification)
-                        if any(verification.get(source) != payload.get(target) for source, target in
-                               (("baseline", "baseline"), ("before", "before_tests"), ("after", "after_tests"))):
-                            raise ValueError("Worker verification and report test outputs differ")
-                        if verification.get("patch_sha256", payload["patch_sha256"]) != payload["patch_sha256"]:
-                            raise ValueError("Verification report refers to a different patch")
-                        if payload.get("proposal", {}).get("patch") != patch:
-                            raise ValueError("Worker proposal refers to a different patch")
-                    if issue_number == 3:
-                        regression = payload.get("independent_regression")
-                        check_verification_report(regression)
-                        if regression.get("patch_sha256", payload["patch_sha256"]) != payload["patch_sha256"]:
-                            raise ValueError("Independent regression refers to a different patch")
+                    check_worker_report(payload)
                 payload["worker_report_sha256"] = hashlib.sha256(worker_json).hexdigest()
                 payload["workflow_run_id"] = run["id"]
                 payload["workflow_url"] = f"https://github.com/{runner_repo}/actions/runs/{run['id']}"

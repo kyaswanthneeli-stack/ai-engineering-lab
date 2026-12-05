@@ -6,7 +6,7 @@ import urllib.error
 import urllib.request
 import urllib.parse
 from .context_select import ranked_source_context, describe_context
-from .patches import git_apply, validate_patch
+from .patches import git_apply, validate_repair_targets
 from .inference_resilience import build_safe_opener
 from .edit_plan import canonical_patch, EditPlanError
 from .spec import IssueSpec
@@ -71,7 +71,7 @@ def _parse_candidate(result:dict,known_files:list[str],repo:Path) -> tuple[Issue
     if data["patch"] and not data["patch"].endswith("\n"):
         data["patch"]+="\n"
     spec=IssueSpec.from_dict(data)
-    validate_patch(spec.patch)
+    validate_repair_targets(spec.patch)
     if spec.test_path!="tests/test_reproduction.py":
         raise ValueError("test_path must be tests/test_reproduction.py")
     from .pr import patch_targets

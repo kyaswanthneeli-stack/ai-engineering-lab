@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote
 from .spec import IssueSpec
-from .patches import validate_patch, apply_patch
+from .patches import apply_patch, patch_targets
 from .review import review_proposal
 from .integrity import proposal_digest
 from .test_evidence import check_verification_report, reproduction_module
@@ -25,10 +25,6 @@ class PublishError(ValueError):
 
 class GitHubPathNotFound(PublishError):
     pass
-
-def patch_targets(patch:str)->list[str]:
-    validate_patch(patch)
-    return re.findall(r"(?m)^diff --git a/(.+?) b/\1$",patch)
 
 class _RejectRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,req,fp,code,msg,headers,newurl):

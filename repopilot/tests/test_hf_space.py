@@ -281,21 +281,19 @@ class TestHuggingFaceSpace(unittest.TestCase):
 
     def test_poll_and_fetch_result_retrieves_artifact_zip(self) -> None:
         job_id = "0123456789abcdef"
-        patch_text = "diff --git a/a.py b/a.py\n"
+        historic = json.loads((_ROOT / "evidence" / "v2.3-hosted-invoice.json").read_bytes())
+        worker = historic["evidence"]
+        worker["job_id"] = job_id
+        for report in ("verification_report", "independent_regression"):
+            worker[report]["patch_sha256"] = worker["patch_sha256"]
+        worker_json = json.dumps(worker).encode()
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr(
-                f"repopilot-result-{job_id}.json",
-                json.dumps({"job_id": job_id, "outcome": "verified_in_sandbox", "patch": patch_text,
-                            "patch_sha256": hashlib.sha256(patch_text.encode()).hexdigest(),
-                            "model_generated_proposal": True,
-                            "baseline": {"exit_code": 0, "timed_out": False, "output": "Ran 1 test in 0.1s\nOK"},
-                            "before_tests": {"exit_code": 1, "timed_out": False, "output": "FAIL: test_bug\nRan 2 tests in 0.1s"},
-                            "after_tests": {"exit_code": 0, "timed_out": False, "output": "Ran 2 tests in 0.1s\nOK"}}),
-            )
+            zf.writestr(f"repopilot-result-{job_id}.json", worker_json)
         zip_bytes = buf.getvalue()
-
-        call_state = {"poll": 0, "artifacts": 0}
+        archive_hash = hashlib.sha256(zip_bytes).hexdigest()
+        call_state = {"poll": 0, "artifacts": 0, "downloads": 0}
+        digest = "sha256:" + archive_hash
 
         class FakeOpener:
             def open(self, req, timeout=15):
@@ -313,8 +311,11 @@ class TestHuggingFaceSpace(unittest.TestCase):
                     if call_state["artifacts"] == 1:
                         return _FakeResp(b'{"artifacts":[]}')
                     return _FakeResp(
-                        json.dumps({"artifacts": [{"name": f"repopilot-result-{job_id}", "id": 55}]}).encode()
+                        json.dumps({"artifacts": [{"name": f"repopilot-result-{job_id}", "id": 55, "digest": digest}]}).encode()
                     )
+                call_state["downloads"] += 1
+                if call_state["downloads"] == 1:
+                    raise urllib.error.HTTPError(u, 503, "Unavailable", {}, io.BytesIO(b"{}"))
                 return _FakeResp(zip_bytes)
 
         stages: list[str] = []
@@ -332,8 +333,21 @@ class TestHuggingFaceSpace(unittest.TestCase):
         self.assertEqual(res["outcome"], "verified_in_sandbox")
         self.assertEqual(res["workflow_run_id"], 55)
         self.assertEqual(call_state["artifacts"], 2)
+        self.assertEqual(call_state["downloads"], 2)
         self.assertEqual(res["worker_report_sha256"], hashlib.sha256(zipfile.ZipFile(io.BytesIO(zip_bytes)).read(f"repopilot-result-{job_id}.json")).hexdigest())
         self.assertIn("github_actions_in_progress", stages)
+
+    def test_completed_history_does_not_evict_running_job(self):
+        jobs = hf_app.JobStore(max_jobs=1)
+        self.addCleanup(jobs.close)
+        first, first_token = jobs.create("https://github.com/o/r/issues/1", "o", "r", 1)
+        second, _ = jobs.create("https://github.com/o/r/issues/3", "o", "r", 3)
+        jobs.update(second["job_id"], status="completed")
+        newest, _ = jobs.create("https://github.com/o/r/issues/3", "o", "r", 3)
+        jobs.update(newest["job_id"], status="completed")
+        self.assertTrue(jobs.authorize(first["job_id"], first_token))
+        self.assertIsNone(jobs.get(second["job_id"]))
+        self.assertIsNotNone(jobs.get(newest["job_id"]))
 
     def test_untrusted_x_forwarded_for_cannot_bypass_rate_limit(self) -> None:
         # Even with rotating X-Forwarded-For headers, rate limiter keys on real peer IP (127.0.0.1)

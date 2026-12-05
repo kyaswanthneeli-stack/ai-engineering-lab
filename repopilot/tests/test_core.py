@@ -95,6 +95,21 @@ class Tests(unittest.TestCase):
             result=execute(root,IssueSpec.from_dict(RAW),Path(t,"result.json"),runner=runner)
             self.assertEqual(result["outcome"],"verified_in_sandbox")
             self.assertEqual(len(calls),3)
+    def test_verifier_rejects_patch_to_reproduction_even_with_same_test_name(self):
+        from unittest.mock import Mock
+        edit = ("diff --git a/tests/test_reproduction.py b/tests/test_reproduction.py\n"
+                "--- a/tests/test_reproduction.py\n+++ b/tests/test_reproduction.py\n"
+                "@@ -1 +1 @@\n-    self.assertTrue(False)\n+    self.assertTrue(True)\n")
+        spec = IssueSpec.from_dict({**RAW, "patch": edit})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "report.json"
+            runner = Mock()
+            with self.assertRaisesRegex(VerificationError, "cannot change files under tests"):
+                execute(root, spec, output, runner=runner)
+            runner.assert_not_called()
+            self.assertEqual(json.loads(output.read_text())["failed_stage"], "patch_validation")
+
     def test_patch_timeout_retains_baseline_and_reproduction(self):
         from unittest.mock import patch
         baseline = "test_ok (test_existing.TestExisting.test_ok) ... ok\nRan 1 test in 0.001s\nOK"
