@@ -1,14 +1,16 @@
 """Verifies user-reviewed proposals: fail before, pass after."""
 from pathlib import Path
 from dataclasses import asdict
+from hashlib import sha256
 import json
+import subprocess
 import tempfile
 import time
 from .context import index_python
-from .patches import apply_patch, UnsafePatch
+from .patches import apply_patch, UnsafePatch, validate_repair_targets
 from .sandbox import SandboxSetupError, run_tests
 from .spec import IssueSpec
-from .test_evidence import check_reproduction_evidence, check_three_stage_evidence
+from .test_evidence import check_reproduction_evidence, check_three_stage_evidence, reproduction_module
 from .integrity import proposal_digest
 from .workspace import copy_workspace, WorkspaceError
 
@@ -20,12 +22,15 @@ def execute(repo:Path,spec:IssueSpec,output:Path,timeout:int=30,runner=run_tests
     if not repo.is_dir():
         raise VerificationError("Repository must be directory")
     start=time.monotonic()
+    module = reproduction_module(spec.test_path)
     report={
         "issue_id":spec.issue_id,
         "outcome":"failed",
         "model_called_during_verification":False,
         "draft_pr_created":False,
         "proposal_sha256":proposal_digest(spec),
+        "patch_sha256":sha256(spec.patch.encode()).hexdigest(),
+        "reproduction_module":module,
     }
 
     def save_report():
@@ -48,6 +53,11 @@ def execute(repo:Path,spec:IssueSpec,output:Path,timeout:int=30,runner=run_tests
             raise failure(failed_stage, "Docker runtime failed or exceeded its limits. Check the test log and image.", "setup")
         return result
 
+    try:
+        validate_repair_targets(spec.patch)
+    except UnsafePatch as exc:
+        raise failure("patch_validation", str(exc)) from exc
+
     with tempfile.TemporaryDirectory(prefix="repopilot-") as temp:
         work=Path(temp)/"repo"
         try:
@@ -65,18 +75,22 @@ def execute(repo:Path,spec:IssueSpec,output:Path,timeout:int=30,runner=run_tests
         symbols=index_python(work)
         before=run_stage(work, "before", "reproduction_tests")
         try:
-            check_reproduction_evidence(baseline, before)
+            check_reproduction_evidence(baseline, before, module=module)
         except ValueError as exc:
             raise failure("reproduction_tests", str(exc)) from exc
         try:
             apply_patch(work,spec.patch)
         except UnsafePatch as exc:
             raise failure("patch_application", "Candidate patch could not be applied") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise failure("patch_application", "Git timed out while applying the patch", "setup") from exc
+        except OSError as exc:
+            raise failure("patch_application", "Git was unavailable while applying the patch", "setup") from exc
         after=run_stage(work, "after", "patched_tests")
         if after.exit_code!=0:
             raise failure("patched_tests", "Patched tests must pass")
         try:
-            check_three_stage_evidence(baseline,before,after)
+            check_three_stage_evidence(baseline,before,after,module=module)
         except ValueError as exc:
             raise failure("evidence_validation", "Test evidence invalid: "+str(exc)) from exc
         report.update(outcome="verified_in_sandbox",symbol_count=len(symbols))

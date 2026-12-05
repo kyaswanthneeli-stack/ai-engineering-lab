@@ -41,7 +41,10 @@ or apply the existing Hugging Face deployment workflow to a CPU Basic Space.
 For Hugging Face, set `REPOPILOT_HF_SPACE_ID` and the scoped upload secret
 `REPOPILOT_HF_TOKEN` in GitHub, then give the deployed Space its own runtime
 secrets. Use the URL shown by the provider. A successful `/health` only
-confirms startup and secret presence. Keep a successful authenticated browser
+confirms startup and reports whether the operator and GitHub tokens are
+configured. Operator access is always required and submission fails closed
+when the token is absent. The legacy `auth_required` field mirrors
+`operator_token_configured` for existing clients. Keep a successful authenticated browser
 run and its matching artifact for release evidence.
 
 ## Read and retain evidence
@@ -66,15 +69,33 @@ fixtures, and their GitHub Actions artifacts are public.
 |---|---|
 | Host URL returns 404 | Find the service's actual URL in its hosting dashboard and confirm the correct branch and Docker root. |
 | Operator request returns 401 | Enter the exact configured operator token. |
+| Reopening a run or downloading a report returns 403 | Re-enter the configured operator token in the tab that submitted the job. The run also requires the job token stored in that tab. |
 | GitHub request returns 401 | Rotate the host GitHub token in the host's secret settings. |
 | GitHub request returns 403 or 404 | Verify the GitHub account and repository, token scopes above, workflow status, and GitHub's request ID in the server log. |
 | Dispatch returns 422 | Ensure the current workflow is enabled on `main` and accepts the requested fixture and immutable base. |
 | Failure category is setup | Inspect the failing worker step. Baseline failure, missing dependencies, provider errors and Docker setup are recorded separately from candidate problems. The test image must be pulled before offline execution. |
 | Failure category is candidate | Review the reproduction or patch application output and the failed assertions before requesting another proposal. |
-| Missing artifact or polling deadline | Open the Actions run to check its conclusion and artifact retention. A queue delay or failed upload can outlast the web request's polling window. |
+| Missing artifact or polling deadline | Open the Actions link in the terminal report. Wait for the original run to finish, then download the artifact named `repopilot-result-<job-id>` from its Summary and check the job ID, pinned source and patch hash. The web report remains terminal. Check whether the original job is still running before submitting again. |
 
 The worker uses local Ollama on GitHub Actions. Free and public runner limits
 still apply. A manual Gemini worker mode requires an independently configured
 key from a billing-disabled project. The hosted UI is scoped to the two
 controlled examples. Arbitrary dependencies, private repository checkout,
 and multi-tenant hosting are outside this candidate's support.
+
+### Troubleshooting verification and downloads
+
+- A baseline failure, Docker startup error, or timeout requires checking the
+  runner environment and workflow logs before retrying. An assertion failure
+  in an existing test cannot substitute for a failure in the submitted
+  reproduction module.
+- If unittest output is too large or its cases cannot be attributed
+  unambiguously, run against a smaller supported fixture. The verifier uses
+  bounded output and requires the same test identities after patching.
+- GitHub can finish a workflow just before its artifact listing catches up.
+  RepoPilot retries that lookup within the job deadline. An expired or missing
+  artifact cannot yield a verified result. Use the workflow URL to diagnose it.
+- Use **Download Exact Patch** for the original diff bytes and the JSON
+  report for both checksums. Markdown is for review. The separate
+  `ci/check_hosted_download.py` check compares the browser artifacts to the
+  raw worker result.

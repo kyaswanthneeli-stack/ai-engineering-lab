@@ -200,14 +200,29 @@ def _candidate_paths(root: Path, issue: str, scan_limit: int):
             yield path, rel
 
 
+def _focused_source(source: str, bounds: tuple[int, int] | None, limit: int) -> str:
+    marker = "\n# [RepoPilot context truncated; do not assume missing lines]\n"
+    if len(source) <= limit:
+        return source
+    if bounds is not None:
+        lines = source.splitlines(keepends=True)
+        start, end = bounds
+        prefix = f"# [Source excerpt from line {start}; preceding code may be omitted]\n"
+        excerpt = "".join(lines[start - 1:end])
+        if start > 1 and len(prefix) + len(excerpt) + len(marker) <= limit:
+            return prefix + excerpt + marker
+    return source[:limit - len(marker)] + marker
+
+
 def ranked_source_context(repo: Path, issue: str, *, max_files: int = 8,
                           max_chars: int = 32000, scan_limit: int = 1800,
-                          inspect_mentioned_packages: bool = False) -> list[ContextItem]:
+                          inspect_mentioned_packages: bool = False, focus_source: bool = False) -> list[ContextItem]:
     root = repo.resolve(strict=True)
     if (not root.is_dir() or not 1 <= max_files <= 20 or
             not 300 <= max_chars <= 100000 or not 1 <= scan_limit <= 20000):
         raise ValueError("Invalid context request")
     terms = _tokens(issue[:12000])
+    named_files = {name.removeprefix("./") for name in re.findall(r"[A-Za-z0-9_./-]+\.py", issue[:12000])}
     test_infrastructure = is_test_infrastructure_issue(issue)
     candidates = []
     mentioned = {
@@ -222,8 +237,9 @@ def ranked_source_context(repo: Path, issue: str, *, max_files: int = 8,
             tree = ast.parse(source)
         except (OSError, SyntaxError, UnicodeError, ValueError):
             continue
-        symbols = tuple(node.name for node in ast.walk(tree)
-                        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)))
+        definitions = [node for node in ast.walk(tree)
+                       if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))]
+        symbols = tuple(node.name for node in definitions)
         path_terms = _tokens(rel.replace("/", " "))
         symbol_terms = set()
         for symbol in symbols:
@@ -245,20 +261,22 @@ def ranked_source_context(repo: Path, issue: str, *, max_files: int = 8,
             score += 12
         else:
             priority = 0 if implementation_match else 1
-        candidates.append((priority, score, rel, source, symbols))
+        bounds = None
+        if focus_source:
+            if rel in named_files and (test_infrastructure or not is_test_path(rel)):
+                priority = -2
+            matching = [node for node in definitions if node.name.lower() in terms]
+            if matching:
+                node = min(matching, key=lambda item: (item.end_lineno - item.lineno, item.lineno))
+                bounds = (max(1, node.lineno - 3), node.end_lineno + 2)
+        candidates.append((priority, score, rel, source, symbols, bounds))
     candidates.sort(key=lambda x: (x[0], -x[1], x[2]))
     selected = []
     remaining = max_chars
-    for _, score, rel, source, symbols in candidates:
+    for _, score, rel, source, symbols, bounds in candidates:
         if len(selected) >= max_files or remaining < 300:
             break
-        max_per_file = min(9000, remaining)
-        marker = "\n# [RepoPilot context truncated; do not assume missing lines]\n"
-        if len(source) > max_per_file:
-            # The warning counts against the prompt budget too.
-            chunk = source[:max_per_file - len(marker)] + marker
-        else:
-            chunk = source
+        chunk = _focused_source(source, bounds, min(9000, remaining))
         remaining -= len(chunk)
         selected.append(ContextItem(rel, score, symbols[:80], chunk))
     return selected

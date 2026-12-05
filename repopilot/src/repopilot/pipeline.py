@@ -2,6 +2,7 @@
 No pull-request side effects occur here.
 """
 from pathlib import Path
+from hashlib import sha256
 from dataclasses import replace
 import json
 import os
@@ -13,7 +14,7 @@ from .dashboard import render_dashboard
 from .review import review_proposal
 from .security import redact_secrets
 
-def run_issue(repo:Path,issue_url:str,output:Path,issue_reader=fetch_public_issue,model_proposer=propose,verifier=execute, *, base_sha: str | None = None)->dict:
+def run_issue(repo:Path,issue_url:str,output:Path,issue_reader=fetch_public_issue,model_proposer=propose,verifier=execute, *, base_sha: str | None = None, repo_subdir: str | None = None)->dict:
     if output.exists() and any(output.iterdir()):
         raise ValueError("Output directory must be empty; history is immutable per run")
     output.mkdir(parents=True,exist_ok=True)
@@ -67,6 +68,13 @@ def run_issue(repo:Path,issue_url:str,output:Path,issue_reader=fetch_public_issu
         report["error_type"]=type(exc).__name__
     if base_sha:
         report["base_sha"] = base_sha
+    if repo_subdir is not None:
+        report["repo_subdir"] = repo_subdir
+    if proposal_data:
+        patch = proposal_data["patch"]
+        report["patch"] = patch
+        report["patch_sha256"] = sha256(patch.encode()).hexdigest()
+        (output / "patch.diff").write_bytes(patch.encode("utf-8"))
     report["events"]=events
     report["elapsed_ms"]=round((time.monotonic()-start)*1000)
     (output/"run.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")

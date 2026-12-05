@@ -54,7 +54,7 @@ async function request(path, options = {}) {
 }
 
 request('/health').then((response) => response.json()).then((health) => {
-  configured = health.github_actions_configured && health.auth_required;
+  configured = health.github_actions_configured && (health.operator_token_configured ?? health.auth_required);
   el('health-pill').textContent = configured ? 'GitHub Actions configured' : 'Operator setup required';
   el('submit-btn').disabled = !configured;
 }).catch(() => { el('health-pill').textContent = 'Health check failed'; });
@@ -97,6 +97,7 @@ function render(run, job) {
   updateHistory();
   el('dl-md').disabled = !terminal(job.status);
   el('dl-json').disabled = !terminal(job.status);
+  el('dl-diff').disabled = !terminal(job.status) || !job.patch;
 }
 
 async function poll(run, id, failures = 0) {
@@ -177,3 +178,4 @@ async function downloadReport(format) {
 updateHistory();
 el('dl-md').addEventListener('click', () => downloadReport('md'));
 el('dl-json').addEventListener('click', () => downloadReport('json'));
+el('dl-diff').addEventListener('click', () => downloadReport('diff'));

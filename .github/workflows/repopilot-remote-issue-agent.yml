@@ -2,7 +2,7 @@ name: RepoPilot hosted calculator verification
 run-name: RepoPilot demo ${{ inputs.job_id || github.run_id }}
 on:
   push:
-    branches: [fix/repopilot-hosted-repair]
+    branches: [fix/repopilot-hosted-repair, fix/repopilot-development-verification, integration/repopilot-completion]
     paths:
       - '.github/workflows/repopilot-remote-issue-agent.yml'
       - 'repopilot/ci/hosted_repair.py'
@@ -49,7 +49,9 @@ jobs:
   verify:
     if: |
       (github.event_name == 'workflow_dispatch' && github.repository == 'kyaswanthneeli-stack/ai-engineering-lab'
-       && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/repopilot-hosted-repair'))
+       && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/repopilot-hosted-repair'
+           || github.ref == 'refs/heads/fix/repopilot-development-verification'
+           || github.ref == 'refs/heads/integration/repopilot-completion'))
       || (github.event_name == 'push' && github.repository == 'kyaswanthneeli-stack/ai-engineering-lab')
       || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04

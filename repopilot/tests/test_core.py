@@ -87,14 +87,51 @@ class Tests(unittest.TestCase):
             def runner(work,command,timeout):
                 calls.append(1)
                 outputs=[
-                    "----------------------------------------------------------------------\nRan 1 test in 0.001s\n\nOK\n",
-                    "FAIL: test_zero (test_reproduction.TestDivide.test_zero)\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nFAILED (failures=1)\n",
-                    "----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nOK\n"
+                    "test_regular (test_existing.TestExisting.test_regular) ... ok\n----------------------------------------------------------------------\nRan 1 test in 0.001s\n\nOK\n",
+                    "test_regular (test_existing.TestExisting.test_regular) ... ok\ntest_zero (test_reproduction.TestDivide.test_zero) ... FAIL\nFAIL: test_zero (test_reproduction.TestDivide.test_zero)\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nFAILED (failures=1)\n",
+                    "test_regular (test_existing.TestExisting.test_regular) ... ok\ntest_zero (test_reproduction.TestDivide.test_zero) ... ok\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nOK\n"
                 ]
                 return RunResult(1 if len(calls)==2 else 0,4,outputs[len(calls)-1])
             result=execute(root,IssueSpec.from_dict(RAW),Path(t,"result.json"),runner=runner)
             self.assertEqual(result["outcome"],"verified_in_sandbox")
             self.assertEqual(len(calls),3)
+    def test_verifier_rejects_patch_to_reproduction_even_with_same_test_name(self):
+        from unittest.mock import Mock
+        edit = ("diff --git a/tests/test_reproduction.py b/tests/test_reproduction.py\n"
+                "--- a/tests/test_reproduction.py\n+++ b/tests/test_reproduction.py\n"
+                "@@ -1 +1 @@\n-    self.assertTrue(False)\n+    self.assertTrue(True)\n")
+        spec = IssueSpec.from_dict({**RAW, "patch": edit})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "report.json"
+            runner = Mock()
+            with self.assertRaisesRegex(VerificationError, "cannot change files under tests"):
+                execute(root, spec, output, runner=runner)
+            runner.assert_not_called()
+            self.assertEqual(json.loads(output.read_text())["failed_stage"], "patch_validation")
+
+    def test_patch_timeout_retains_baseline_and_reproduction(self):
+        from unittest.mock import patch
+        baseline = "test_ok (test_existing.TestExisting.test_ok) ... ok\nRan 1 test in 0.001s\nOK"
+        before = ("test_ok (test_existing.TestExisting.test_ok) ... ok\n"
+                  "test_zero (test_reproduction.TestDivide.test_zero) ... FAIL\n"
+                  "FAIL: test_zero (test_reproduction.TestDivide.test_zero)\n"
+                  "AssertionError: ZeroDivisionError not raised\nRan 2 tests in 0.001s\nFAILED (failures=1)")
+        results = iter([RunResult(0, 1, baseline), RunResult(1, 1, before)])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "source"
+            root.mkdir()
+            (root / "calculator.py").write_text("def divide(a, b): return 0\n")
+            output = Path(directory) / "report.json"
+            with patch("repopilot.engine.apply_patch", side_effect=subprocess.TimeoutExpired(["git", "apply"], 10)):
+                with self.assertRaisesRegex(VerificationError, "Git timed out"):
+                    execute(root, IssueSpec.from_dict(RAW), output, runner=lambda *a, **kw: next(results))
+            report = json.loads(output.read_text())
+            self.assertEqual(report["failed_stage"], "patch_application")
+            self.assertEqual(report["failure_category"], "setup")
+            self.assertEqual(report["baseline"]["output"], baseline)
+            self.assertEqual(report["before"]["output"], before)
+
     def test_verify_rejects_false_repro(self):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t,"repo");root.mkdir()

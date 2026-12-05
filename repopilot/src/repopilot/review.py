@@ -8,7 +8,7 @@ import ast
 import re
 from dataclasses import dataclass
 from .spec import IssueSpec
-from .patches import validate_patch
+from .patches import UnsafePatch, validate_repair_targets
 
 @dataclass(frozen=True)
 class Finding:
@@ -21,8 +21,11 @@ DANGEROUS_CALLS={"eval","exec","compile","__import__"}
 SECRET=re.compile(r"(?:password|secret|api[_-]?key|access[_-]?token)\s*[:=]\s*['\"][^'\"]{8,}",re.IGNORECASE)
 
 def review_proposal(spec:IssueSpec)->dict:
-    validate_patch(spec.patch)
     findings=[]
+    try:
+        validate_repair_targets(spec.patch)
+    except UnsafePatch as exc:
+        findings.append(Finding("blocker", "unsafe_patch_target", str(exc)))
     try:
         tree=ast.parse(spec.reproduction_test)
     except SyntaxError:

@@ -17,6 +17,17 @@ class ContextSelectionTests(unittest.TestCase):
         self.assertEqual(items[0].path,"billing.py")
         self.assertIn("calculate_invoice_tax",items[0].symbols)
         self.assertIn("FILE billing.py",describe_context(items))
+    def test_proposal_context_centers_large_source_on_named_function(self):
+        target = self.root / "long_module.py"
+        target.write_text("# padding in unrelated code\n" * 400
+                          + "def calculate_delivery_discount(value):\n    return value * 0.3\n")
+        selected = ranked_source_context(self.root, "long_module.py: calculate_delivery_discount is wrong",
+                                         max_files=1, max_chars=750, focus_source=True)[0]
+        self.assertEqual(selected.path, "long_module.py")
+        self.assertIn("def calculate_delivery_discount(value):", selected.text)
+        self.assertIn("Source excerpt from line", selected.text)
+        self.assertLessEqual(len(selected.text), 750)
+
     def test_explicit_mentioned_file_is_ranked_even_after_scan_limit(self):
         # Issue files must be considered even when outside the capped scan.
         (self.root/"zz_target.py").write_text("def target():\n    return 5\n")

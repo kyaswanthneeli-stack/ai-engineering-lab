@@ -16,6 +16,7 @@ from repopilot.edit_plan import canonical_patch
 from repopilot.engine import execute, VerificationError
 from repopilot.github_issue import fetch_public_issue
 from repopilot.hosted_cases import CASE_SUBDIRS, RUNNER_REPO
+from repopilot.hosted_evidence import check_worker_report
 from repopilot.pipeline import run_issue
 from repopilot.planner import request_model_json
 from repopilot.pr import patch_targets
@@ -136,7 +137,8 @@ def repair() -> tuple[dict, dict, dict, list]:
                 output = Path(".runs/cloud-run") / f"attempt-{number}"
                 options = {"model_proposer": partial(revise_invoice, proposal)} if proposal else {}
                 report = run_issue(repo, issue_url, output, base_sha=base_sha,
-                                   issue_reader=lambda url: read_issue(url, issue, feedback), **options)
+                                   issue_reader=lambda url: read_issue(url, issue, feedback),
+                                   repo_subdir=CASE_SUBDIRS[issue], **options)
                 proposal = read_record(output / "proposal.json")
                 regression = {}
                 if issue == 3 and verified_report(report):
@@ -162,10 +164,13 @@ def repair() -> tuple[dict, dict, dict, list]:
 
 def package(report: dict, proposal: dict, regression: dict, attempts: list) -> bool:
     patch = proposal.get("patch", "")
+    patch_hash = hashlib.sha256(patch.encode()).hexdigest()
     verified = (bool(patch) and redact_secrets(patch) == patch
                 and report.get("model_generated_proposal") is True
+                and report.get("patch_sha256") == patch_hash
                 and verified_report(report)
-                and (os.environ["ISSUE_NUMBER"] != "3" or verified_report(regression)))
+                and (os.environ["ISSUE_NUMBER"] != "3"
+                     or (regression.get("patch_sha256") == patch_hash and verified_report(regression))))
     safe_patch = redact_secrets(patch)
     if safe_patch != patch:
         safe_patch = ""
@@ -187,6 +192,13 @@ def package(report: dict, proposal: dict, regression: dict, attempts: list) -> b
         "proposal": proposal if safe_patch else {}, "verification_report": report,
         "attempts": attempts,
     })
+    if verified:
+        try:
+            check_worker_report(result)
+        except ValueError as exc:
+            verified = False
+            result.update(outcome="failed_verification", failed_stage="artifact_validation",
+                          failure_category="candidate", error=str(exc))
     output = Path(".runs/cloud-evidence") / f"repopilot-result-{result['job_id']}.json"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

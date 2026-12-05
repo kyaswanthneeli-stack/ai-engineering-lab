@@ -171,3 +171,28 @@ existing offline, nonroot, read-only, capability, PID, memory and CPU limits,
 with only bounded temporary Matplotlib configuration writes. Both new features
 default to off. Their replay workflow compares identical issue-text hashes,
 source pins and preserved proposals, without a model or official evaluator.
+
+## Verification evidence
+
+The restricted worker compares the verbose unittest identities in the baseline,
+reproduction and patched stages. Original tests must keep their status.
+New failing tests must come from the submitted reproduction module and appear
+in unittest's failure summary. The patched run must execute those same tests
+and pass the failures. Import errors, timeouts, skipped reproductions and
+incomplete or ambiguous test inventories cannot establish verification.
+This verifies an assertion-level behavioral regression under the supported
+runner. Human review determines whether the assertion faithfully describes
+the GitHub issue. The controlled invoice case also runs a separately authored
+acceptance suite against the same patch bytes.
+
+The browser can export the exact diff, a JSON report, and readable Markdown.
+The JSON distinguishes the source commit under repair from the Actions run
+that executed the worker. The patch SHA-256 identifies exact bytes, and
+`worker_report_sha256` identifies the raw result inside the Actions artifact.
+The browser attaches it when it receives that artifact. These digests catch
+mismatches. They do not replace authenticated access, the worker's trust
+boundary, or approval for publishing a repair PR.
+
+Context selection remains bounded. The proposal path prioritizes explicitly
+named source files and can extract a line-labelled excerpt near a named
+definition in a long module. The benchmark defaults are unchanged.
