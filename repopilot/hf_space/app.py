@@ -648,13 +648,16 @@ def make_handler(
             store.update(job_id, status="failed", stage="error", progress=100,
                          failed_stage=exc.operation, failure_category="setup", error=str(exc) + hint)
         except TimeoutError:
-            store.update(job_id, status="failed", stage="error", progress=100, failure_category="setup",
+            store.update(job_id, status="failed", stage="error", progress=100,
+                         failed_stage="workflow_polling", failure_category="setup",
                          error="GitHub Actions polling deadline reached (TimeoutError). Check the workflow run for late results.")
         except FileNotFoundError:
-            store.update(job_id, status="failed", stage="error", progress=100, failure_category="setup",
+            store.update(job_id, status="failed", stage="error", progress=100,
+                         failed_stage="workflow_artifacts", failure_category="setup",
                          error="GitHub Actions finished without a retained artifact. Check the workflow logs.")
         except Exception as exc:
-            store.update(job_id, status="failed", stage="error", progress=100, failure_category="setup",
+            store.update(job_id, status="failed", stage="error", progress=100,
+                         failed_stage="remote_verification", failure_category="setup",
                          error=f"Remote verification could not load evidence ({type(exc).__name__}). Review the workflow logs.")
         finally:
             concurrency_sem.release()
@@ -723,13 +726,15 @@ def make_handler(
                 return
 
             if path == "/health":
+                operator_token_configured = bool(os.getenv("REPOPILOT_ACCESS_TOKEN"))
                 self._send_json(
                     200,
                     {
                         "status": "ok",
                         "model": MODEL,
                         "github_actions_configured": bool(os.getenv("GITHUB_TOKEN")),
-                        "auth_required": bool(os.getenv("REPOPILOT_ACCESS_TOKEN")),
+                        "auth_required": operator_token_configured,
+                        "operator_token_configured": operator_token_configured,
                         "sandbox_mode": "remote_only_no_local_exec",
                     },
                 )

@@ -20,6 +20,8 @@ jobs:
         working-directory: repopilot
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -246,36 +248,32 @@ jobs:
       - name: Verify multi-file invoice issue in restricted Docker
         run: |
           python - <<'PY'
+          import io
           import json
-          from dataclasses import asdict
           from pathlib import Path
+          import subprocess
+          from tempfile import TemporaryDirectory
+          import zipfile
+
           from repopilot.engine import execute
+          from repopilot.hosted_cases import CASE_BASES
           from repopilot.pr import patch_targets
-          from repopilot.sandbox import run_tests
           from repopilot.spec import IssueSpec
-          root=Path("fixtures/invoice-multifile")
-          out=Path(".runs/invoice-multifile-verification.json")
-          spec=IssueSpec.from_json(Path("examples/invoice-multifile-issue.json"))
-          assert len(patch_targets(spec.patch))==2
-          if (root/"tests/test_reproduction.py").is_file():
-              # A PR may already contain the verified model-generated repair.
-              # Never reapply the original reference patch or falsely claim
-              # a new fail-before test in that already-patched checkout.
-              result=run_tests(root,("python","-m","unittest","discover","-s","tests","-v"))
-              assert not result.timed_out and result.exit_code==0
-              out.write_text(json.dumps({
-                  "outcome":"patched_candidate_passed_in_sandbox",
-                  "already_patched":True,
-                  "after":asdict(result)
-              },indent=2)+"\n")
-              print("PASS: patched candidate full suite passes in restricted Docker")
-          else:
-              report=execute(root,spec,out)
-              assert report["baseline"]["exit_code"]==0
-              assert report["before"]["exit_code"]!=0
-              assert report["after"]["exit_code"]==0
-              assert report["outcome"]=="verified_in_sandbox"
-              print("PASS: unpatched fixture baseline green -> reproduction red -> patched green")
+          base = CASE_BASES[3]
+          fixture = Path("repopilot/fixtures/invoice-multifile")
+          out = Path(".runs/invoice-multifile-verification.json")
+          spec = IssueSpec.from_json(Path("examples/invoice-multifile-issue.json"))
+          assert set(patch_targets(spec.patch)) == {"checkout.py", "pricing.py"}
+          snapshot = subprocess.check_output(["git", "archive", "--format=zip", base, str(fixture)], cwd="..")
+          with TemporaryDirectory() as work, zipfile.ZipFile(io.BytesIO(snapshot)) as archive:
+              archive.extractall(work)
+              report = execute(Path(work) / fixture, spec, out)
+          assert report["baseline"]["exit_code"] == 0
+          assert report["before"]["exit_code"] == 1
+          assert report["after"]["exit_code"] == 0
+          assert report["outcome"] == "verified_in_sandbox"
+          out.write_text(json.dumps(dict(report, base_sha=base), indent=2) + "\n")
+          print("PASS: pinned buggy invoice fixture baseline passed, reproduction failed, patched suite passed")
           PY
       - name: Inspect reproduction evidence
         run: |
@@ -324,6 +322,10 @@ jobs:
           PY
       - name: Verify hosted browser controls with a deterministic worker response
         run: python ci/browser_repair.py
+      - name: Run independent fixture, hosted HTTP and Chromium acceptance
+        run: |
+          export REPOPILOT_QA_CHROMIUM="$(python -c 'from playwright.sync_api import sync_playwright; ctx = sync_playwright().start(); print(ctx.chromium.executable_path); ctx.stop()')"
+          python -m unittest discover -s tests/acceptance -v
       - name: Build and clean-install the release candidate
         run: |
           python -m pip install 'build>=1,<3'
