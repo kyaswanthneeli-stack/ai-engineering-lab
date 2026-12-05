@@ -14,6 +14,9 @@ def check_worker_report(worker: dict) -> None:
         if worker["outcome"] != "verified_in_sandbox" or worker["model_generated_proposal"] is not True:
             raise ValueError("Worker did not record a verified model repair")
         spec = IssueSpec.from_dict(worker["proposal"])
+        issue = worker["issue_number"]
+        if type(issue) is not int or issue not in (1, 3) or spec.issue_id != f"{worker['target_repo']}#{issue}":
+            raise ValueError("Verified proposal does not match the worker issue")
         patch = worker["patch"]
         patch_sha = sha256(spec.patch.encode("utf-8")).hexdigest()
         if patch != spec.patch or worker["patch_sha256"] != patch_sha:
@@ -29,7 +32,7 @@ def check_worker_report(worker: dict) -> None:
                        (("baseline", "baseline"), ("before", "before_tests"), ("after", "after_tests")))):
             raise ValueError("Worker verification does not match the original issue, tests and patch")
         check_verification_report(verification, module=module)
-        if worker["issue_number"] == 3:
+        if issue == 3:
             if set(patch_targets(patch)) != {"checkout.py", "pricing.py"}:
                 raise ValueError("Invoice proposal must match the exact two-file patch")
             regression = worker["independent_regression"]

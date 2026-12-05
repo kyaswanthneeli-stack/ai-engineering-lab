@@ -192,12 +192,16 @@ class JobStore:
                 return None
             record = json.loads(row[0])
             record.update(redact_secrets_recursive(fields), updated_at=int(time.time()))
+            if record["status"] in ("completed", "failed") and "finished_at_ns" not in record:
+                record["finished_at_ns"] = time.time_ns()
             self._db.execute("UPDATE jobs SET record = ? WHERE id = ?", (json.dumps(record), job_id))
             if record["status"] in ("completed", "failed"):
                 self._db.execute(
                     "DELETE FROM jobs WHERE id IN (SELECT id FROM jobs "
                     "WHERE json_extract(record, '$.status') IN ('completed','failed') "
-                    "ORDER BY rowid DESC LIMIT -1 OFFSET ?)", (self.max_jobs,)
+                    "ORDER BY COALESCE(json_extract(record, '$.finished_at_ns'), "
+                    "json_extract(record, '$.updated_at') * 1000000000) DESC, "
+                    "rowid DESC LIMIT -1 OFFSET ?)", (self.max_jobs,)
                 )
             return record
 

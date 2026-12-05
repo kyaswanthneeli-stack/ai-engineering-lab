@@ -348,6 +348,9 @@ class TestHuggingFaceSpace(unittest.TestCase):
         self.assertTrue(jobs.authorize(first["job_id"], first_token))
         self.assertIsNone(jobs.get(second["job_id"]))
         self.assertIsNotNone(jobs.get(newest["job_id"]))
+        jobs.update(first["job_id"], status="completed")
+        self.assertTrue(jobs.authorize(first["job_id"], first_token))
+        self.assertIsNone(jobs.get(newest["job_id"]))
 
     def test_untrusted_x_forwarded_for_cannot_bypass_rate_limit(self) -> None:
         # Even with rotating X-Forwarded-For headers, rate limiter keys on real peer IP (127.0.0.1)
