@@ -15,6 +15,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from repopilot.operator_jobs import OperatorRunner, SetupError, inspect_python_layout
+from repopilot.planner import ProposalError
 from repopilot.sandbox import RunResult
 from repopilot.spec import IssueSpec
 
@@ -133,6 +134,24 @@ class OperatorTests(unittest.TestCase):
                 status, body = call(host, f"/api/jobs/{job}/report?format=diff")
                 self.assertEqual(status, 200)
                 self.assertEqual(hashlib.sha256(body).hexdigest(), result["evidence"]["patch_sha256"])
+
+    def test_retry_uses_the_first_proposal_rejection(self):
+        prompts = []
+
+        def retry_proposer(_source, prompt, *_):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                raise ProposalError("malformed patch shape")
+            return proposal()
+
+        runner = OperatorRunner({KEY: PIN}, resolver=lambda *_: PIN, archive=fixture,
+                                issue_reader=lambda _: {"title": "Example behavior", "text": "Fix both adjustments"},
+                                proposer=retry_proposer, sandbox=trusted_fixture_test)
+        report = runner({"repo": "example/small-python", "issue_number": 14, "issue_url": URL},
+                        lambda **_: None, lambda: False)
+        self.assertEqual(report["outcome"], "verified_in_sandbox")
+        self.assertEqual(len(report["attempts"]), 2)
+        self.assertIn("malformed patch shape", prompts[1])
 
     def test_cancel_does_not_allow_concurrent_runs(self):
         reached = Event()

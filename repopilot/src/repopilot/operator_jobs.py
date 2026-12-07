@@ -192,8 +192,11 @@ class OperatorRunner:
                 report["baseline"] = vars(baseline)
                 if (baseline.exit_code or baseline.timed_out
                         or not re.search(r"(?m)^Ran [1-9][0-9]* tests? in ", baseline.output)):
+                    if "can't start new thread" in baseline.output:
+                        raise SetupError("Original suite exceeded the restricted Docker thread budget (64 processes/threads). The patch was not attempted.")
                     raise SetupError("Original suite did not pass with discovered tests. Review baseline output for dependencies, runtime or discovery issues.")
                 feedback, seen = "", set()
+                evidence_failure = False
                 for number in (1, 2):
                     stage = "model_proposal"
                     update(stage=stage, progress=40 if number == 1 else 70)
@@ -228,6 +231,7 @@ class OperatorRunner:
                     except (ProposalError, VerificationError) as exc:
                         attempt["error"] = str(exc)[:350]
                         if isinstance(exc, VerificationError) and verification_path.is_file():
+                            evidence_failure = True
                             verification = json.loads(verification_path.read_bytes())
                             attempt["verification"] = verification
                             report.update({k: v for k, v in verification.items() if k != "issue_id"})
@@ -236,7 +240,11 @@ class OperatorRunner:
                             log = verification.get("after", verification.get("before", {})).get("output", "")
                             feedback = "\n\nEarlier candidate failed verification. Diagnostic excerpt:\n" + redact_secrets(log)[-850:]
                         else:
-                            report.update(error=str(exc)[:350], failed_stage=stage, failure_category="candidate")
+                            feedback = ("\n\nEarlier candidate was rejected. Correct its proposal format and create "
+                                        "a different source patch if verification failed. Diagnostic: "
+                                        + redact_secrets(str(exc))[:300])
+                            if not evidence_failure:
+                                report.update(error=str(exc)[:350], failed_stage=stage, failure_category="candidate")
                         continue
                     attempt["verification"] = verification
                     report.update(verification)
