@@ -143,6 +143,13 @@ class JobStore:
         return [record for (raw,) in rows
                 if (record := json.loads(raw))["status"] not in ("completed", "failed")]
 
+    def summaries(self) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute("SELECT record FROM jobs ORDER BY rowid DESC").fetchall()
+        fields = ("job_id", "issue_number", "repo", "status")
+        return [{key: record[key] for key in fields} for (raw,) in rows
+                if (record := json.loads(raw)).get("verification_mode") == "operator_docker"]
+
     def create(self, issue_url: str, owner: str, repo: str, issue_number: int) -> tuple[dict, str]:
         job_id = uuid.uuid4().hex[:16]
         job_secret = secrets.token_urlsafe(24)
@@ -583,9 +590,29 @@ def make_handler(
     verifier_dispatcher: Callable = dispatch_remote_verification,
     result_poller: Callable = poll_and_fetch_result,
     allowed_targets: frozenset | None = DEMO_TARGETS,
+    operator_runner=None,
 ):
     """Build HTTP request handler with bounded concurrency and per-job authorization."""
     concurrency_sem = threading.BoundedSemaphore(value=max_concurrent_jobs)
+    cancellations = {}
+    cancellation_lock = threading.Lock()
+
+    def apply_result(job_id, evidence, workflow_url=""):
+        outcome = evidence.get("outcome", "")
+        store.update(
+            job_id, status="completed" if outcome == "verified_in_sandbox" else "failed",
+            stage=outcome or "verification_finished", progress=100, outcome=outcome,
+            base_sha=evidence.get("base_sha") or (store.get(job_id) or {}).get("base_sha", ""),
+            failed_stage=evidence.get("failed_stage", ""), failure_category=evidence.get("failure_category", ""),
+            error=evidence.get("error", ""), patch=evidence.get("patch", ""),
+            baseline_exit_code=evidence.get("baseline", {}).get("exit_code"),
+            baseline_tests=summarize_test(evidence.get("baseline", {})),
+            before_tests=summarize_test(evidence.get("before_tests", evidence.get("before", {}))),
+            after_tests=summarize_test(evidence.get("after_tests", evidence.get("after", {}))),
+            model_generated_proposal=evidence.get("model_generated_proposal") is True,
+            workflow_run_id=evidence.get("workflow_run_id"),
+            workflow_url=evidence.get("workflow_url") or workflow_url, evidence=evidence,
+        )
 
     def work(job: dict, resume: bool = False) -> None:
         job_id = job["job_id"]
@@ -593,6 +620,14 @@ def make_handler(
         number = job["issue_number"]
         workflow_url = job["workflow_url"]
         try:
+            if operator_runner is not None:
+                def progress(**fields):
+                    store.update(job_id, status="running", **fields)
+
+                progress(stage="resolving_base_sha", progress=10)
+                evidence = operator_runner(job, progress, cancellations[job_id].is_set)
+                apply_result(job_id, evidence)
+                return
             if resume:
                 base_sha, run_id = job["base_sha"], job["workflow_run_id"]
             else:
@@ -620,20 +655,7 @@ def make_handler(
                 on_progress=lambda stage, percent: store.update(job_id, stage=stage, progress=percent),
                 on_run=remember_run,
             )
-            outcome = evidence.get("outcome", "")
-            store.update(
-                job_id, status="completed" if outcome == "verified_in_sandbox" else "failed",
-                stage=outcome or "verification_finished", progress=100, outcome=outcome,
-                failed_stage=evidence.get("failed_stage", ""), failure_category=evidence.get("failure_category", ""),
-                error=evidence.get("error", ""), patch=evidence.get("patch", ""),
-                baseline_exit_code=evidence.get("baseline", {}).get("exit_code"),
-                baseline_tests=summarize_test(evidence.get("baseline", {})),
-                before_tests=summarize_test(evidence.get("before_tests", {})),
-                after_tests=summarize_test(evidence.get("after_tests", {})),
-                model_generated_proposal=evidence.get("model_generated_proposal") is True,
-                workflow_run_id=evidence.get("workflow_run_id"),
-                workflow_url=evidence.get("workflow_url") or workflow_url, evidence=evidence,
-            )
+            apply_result(job_id, evidence, workflow_url)
         except GitHubRequestError as exc:
             print(json.dumps({"event": "github_request_failed", "job_id": job_id,
                               "operation": exc.operation, "status_code": exc.status_code,
@@ -657,13 +679,16 @@ def make_handler(
                          error="GitHub Actions finished without a retained artifact. Check the workflow logs.")
         except Exception as exc:
             store.update(job_id, status="failed", stage="error", progress=100,
-                         failed_stage="remote_verification", failure_category="setup",
-                         error=f"Remote verification could not load evidence ({type(exc).__name__}). Review the workflow logs.")
+                         failed_stage="operator_verification" if operator_runner else "remote_verification",
+                         failure_category="setup",
+                         error=f"Verification could not load evidence ({type(exc).__name__}). Review the worker logs.")
         finally:
+            with cancellation_lock:
+                cancellations.pop(job_id, None)
             concurrency_sem.release()
 
     for pending in store.pending():
-        if pending["workflow_dispatched"] and concurrency_sem.acquire(blocking=False):
+        if operator_runner is None and pending["workflow_dispatched"] and concurrency_sem.acquire(blocking=False):
             threading.Thread(target=work, args=(pending, True), daemon=True).start()
         else:
             store.update(pending["job_id"], status="failed", stage="interrupted", progress=100,
@@ -707,6 +732,8 @@ def make_handler(
         def _authorize_job(self, job_id: str) -> bool:
             if not verify_access_token(self.headers):
                 return False
+            if operator_runner is not None:
+                return True
             job_tok = self.headers.get("X-Job-Token", "")
             return store.authorize(job_id, job_tok)
 
@@ -735,9 +762,19 @@ def make_handler(
                         "github_actions_configured": bool(os.getenv("GITHUB_TOKEN")),
                         "auth_required": operator_token_configured,
                         "operator_token_configured": operator_token_configured,
-                        "sandbox_mode": "remote_only_no_local_exec",
+                        "sandbox_mode": "operator_restricted_docker" if operator_runner else "remote_only_no_local_exec",
+                        **({"operator_mode": True, "model_configured": bool(
+                            os.getenv("REPOPILOT_MODEL") and os.getenv("REPOPILOT_BASE_URL")
+                        )} if operator_runner else {}),
                     },
                 )
+                return
+
+            if path == "/api/jobs" and operator_runner is not None:
+                if not verify_access_token(self.headers):
+                    self._send_json(401, {"error": "Valid X-RepoPilot-Token required"})
+                    return
+                self._send_json(200, {"jobs": store.summaries()})
                 return
 
             if path.startswith("/api/jobs/"):
@@ -795,13 +832,28 @@ def make_handler(
             self._send_json(404, {"error": "Not found"})
 
         def do_POST(self) -> None:  # noqa: N802
-            if urlparse(self.path).path != "/api/jobs":
+            path = urlparse(self.path).path
+            match = re.fullmatch(r"/api/jobs/([a-f0-9]{16})/cancel", path)
+            if operator_runner is not None and match:
+                job_id = match[1]
+                if not self._authorize_job(job_id):
+                    self._send_json(403, {"error": "Valid operator token required"})
+                    return
+                with cancellation_lock:
+                    event = cancellations.get(job_id)
+                    if event is not None:
+                        event.set()
+                self._send_json(202 if event is not None else 409, {
+                    "message": "Cancellation requested" if event is not None else "Job is no longer active"
+                })
+                return
+            if path != "/api/jobs":
                 self._send_json(404, {"error": "Not found"})
                 return
             if not verify_access_token(self.headers):
                 self._send_json(401, {"error": "Valid X-RepoPilot-Token required"})
                 return
-            if not os.getenv("GITHUB_TOKEN"):
+            if operator_runner is None and not os.getenv("GITHUB_TOKEN"):
                 self._send_json(503, {"error": "Configure the server GitHub Actions token before requesting a run"})
                 return
             allowed, retry_after = limiter.allow(self._client_ip())
@@ -827,8 +879,16 @@ def make_handler(
                 return
 
             target = (owner, repo, number)
-            if ((allowed_targets is not None and target not in allowed_targets)
-                    or (allowed_target is not None and target != allowed_target)):
+            if operator_runner is not None:
+                if body.get("authorized") is not True or (
+                        owner.lower(), repo.lower(), number) not in operator_runner.authorizations:
+                    self._send_json(403, {"error": "Confirm authorization and register this exact issue in the operator allowlist"})
+                    return
+                if not (os.getenv("REPOPILOT_MODEL") and os.getenv("REPOPILOT_BASE_URL")):
+                    self._send_json(503, {"error": "Configure the operator model before running repairs"})
+                    return
+            elif ((allowed_targets is not None and target not in allowed_targets)
+                  or (allowed_target is not None and target != allowed_target)):
                 self._send_json(403, {"error": "Hosted repairs support calculator issue #1 and invoice issue #3"})
                 return
             if not concurrency_sem.acquire(blocking=False):
@@ -854,6 +914,13 @@ def make_handler(
                 self._send_json(503, {"error": "Run history storage is unavailable"})
                 return
             job_id = job["job_id"]
+
+            if operator_runner is not None:
+                job = store.update(job_id, verification_mode="operator_docker",
+                                   before_tests={"status": "not_run", "summary": "Awaiting restricted Docker verification"},
+                                   after_tests={"status": "not_run", "summary": "Awaiting restricted Docker verification"})
+                with cancellation_lock:
+                    cancellations[job_id] = threading.Event()
 
             threading.Thread(target=work, args=(job,), daemon=True).start()
             response_payload = dict(job)

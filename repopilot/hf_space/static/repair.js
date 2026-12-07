@@ -12,6 +12,11 @@ const stageNames = {
   verified_in_sandbox: 'Verified in restricted Docker',
   failed_verification: 'Verification did not pass',
   interrupted: 'Service restarted',
+  inspecting_repository: 'Inspecting the pinned Python project',
+  baseline_tests: 'Running the original suite in Docker',
+  model_proposal: 'Requesting a patch and reproduction',
+  sandbox_verification: 'Verifying the proposal in Docker',
+  cancelled: 'Cancelled by the operator',
 };
 let history = [];
 try {
@@ -23,17 +28,18 @@ try {
 let active = null;
 let generation = 0;
 let configured = false;
+let operatorMode = false;
 
 function updateHistory() {
   const select = el('run-history');
   const previous = select.value;
   select.replaceChildren(new Option('Select a run', ''));
   history.forEach((entry) => {
-    select.add(new Option(`#${entry.issue} · ${entry.status} · ${entry.id}`, entry.id));
+    select.add(new Option(`${entry.repo || ''}#${entry.issue} · ${entry.status} · ${entry.id}`, entry.id));
   });
   select.value = active?.id || previous;
   try {
-    sessionStorage.setItem(historyKey, JSON.stringify(history));
+    if (!operatorMode) sessionStorage.setItem(historyKey, JSON.stringify(history));
   } catch {
     // Session storage is optional.
   }
@@ -54,14 +60,28 @@ async function request(path, options = {}) {
 }
 
 request('/health').then((response) => response.json()).then((health) => {
-  configured = health.github_actions_configured && (health.operator_token_configured ?? health.auth_required);
-  el('health-pill').textContent = configured ? 'GitHub Actions configured' : 'Operator setup required';
+  operatorMode = health.operator_mode === true;
+  configured = (operatorMode ? health.model_configured : health.github_actions_configured) &&
+    (health.operator_token_configured ?? health.auth_required);
+  el('health-pill').textContent = configured ? (operatorMode ? 'Operator model configured' : 'GitHub Actions configured') : 'Operator setup required';
+  if (operatorMode) {
+    el('runner-title').textContent = 'RepoPilot Python Operator';
+    el('issue-label').textContent = 'Authorized public GitHub issue URL';
+    el('history-label').textContent = 'Saved operator runs';
+    el('issue-url').value = '';
+    el('authorize-row').hidden = false;
+    el('authorize-issue').required = true;
+    el('load-history').hidden = false;
+    el('submit-btn').textContent = 'Run Docker Verification';
+    history = [];
+    updateHistory();
+  }
   el('submit-btn').disabled = !configured;
 }).catch(() => { el('health-pill').textContent = 'Health check failed'; });
 
 function headers(run) {
   const result = { 'X-RepoPilot-Token': el('access-token').value.trim() };
-  if (run) result['X-Job-Token'] = run.token;
+  if (run && !operatorMode) result['X-Job-Token'] = run.token;
   return result;
 }
 
@@ -83,6 +103,10 @@ function render(run, job) {
   const regressions = job.evidence?.independent_regression;
   el('independent-card').hidden = !regressions?.outcome;
   el('independent-text').textContent = regressions?.after?.output || regressions?.error || '';
+  const setup = job.evidence?.setup;
+  el('setup-text').hidden = !setup;
+  if (setup) el('setup-text').textContent = `Pinned ${job.base_sha} · ${setup.framework} · ${setup.test_files} test files`;
+  el('cancel-run').hidden = !operatorMode || terminal(job.status);
   const files = job.evidence?.context_files || [];
   el('context-text').hidden = !files.length;
   el('context-text').textContent = `Source files inspected: ${files.join(', ')}`;
@@ -128,6 +152,28 @@ function openRun(run) {
   poll(run, id);
 }
 
+el('load-history').addEventListener('click', async () => {
+  try {
+    const response = await request('/api/jobs', { headers: headers() });
+    const data = await response.json();
+    history = data.jobs.map(job => ({id: job.job_id, issue: job.issue_number, repo: job.repo, status: job.status}));
+    updateHistory();
+    showError();
+  } catch (error) {
+    showError(error.message);
+  }
+});
+
+el('cancel-run').addEventListener('click', async () => {
+  if (!operatorMode || !active) return;
+  try {
+    await request(`/api/jobs/${active.id}/cancel`, { method: 'POST', headers: headers() });
+    showError('Cancellation requested. The active bounded step will finish before the worker stops.');
+  } catch (error) {
+    showError(error.message);
+  }
+});
+
 el('open-run').addEventListener('click', () => {
   const run = history.find((item) => item.id === el('run-history').value);
   if (!run) return showError('Select a run to open.');
@@ -145,10 +191,10 @@ el('run-form').addEventListener('submit', async (event) => {
     const response = await request('/api/jobs', {
       method: 'POST',
       headers: { ...headers(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ issue_url: el('issue-url').value.trim() }),
+      body: JSON.stringify({ issue_url: el('issue-url').value.trim(), ...(operatorMode ? { authorized: el('authorize-issue').checked } : {}) }),
     });
     const job = await response.json();
-    const run = { id: job.job_id, token: job.job_token, issue: job.issue_number, status: job.status };
+    const run = { id: job.job_id, token: operatorMode ? undefined : job.job_token, issue: job.issue_number, repo: operatorMode ? job.repo : undefined, status: job.status };
     history = [run, ...history.slice(0, 19)];
     openRun(run);
     render(run, job);

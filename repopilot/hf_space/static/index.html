@@ -53,11 +53,11 @@
 <body>
   <main class="container">
     <section class="card">
-      <h1>RepoPilot Cloud Runner</h1>
+      <h1 id="runner-title">RepoPilot Cloud Runner</h1>
       <p class="subtitle">Run a controlled GitHub issue repair and review the model diff and Docker test results.</p>
       <form id="run-form" class="form-grid">
         <div>
-          <label for="issue-url">GitHub issue URL (calculator #1 or invoice #3)</label>
+          <label id="issue-label" for="issue-url">GitHub issue URL (calculator #1 or invoice #3)</label>
           <input id="issue-url" type="url" required value="https://github.com/kyaswanthneeli-stack/ai-engineering-lab/issues/1" />
         </div>
         <div>
@@ -65,10 +65,15 @@
           <input id="access-token" type="password" required placeholder="Required to start a repair" />
         </div>
         <div class="row">
-          <label for="run-history">Recent runs in this tab</label>
+          <label id="history-label" for="run-history">Recent runs in this tab</label>
           <select id="run-history"><option value="">Select a run</option></select>
+          <button id="load-history" type="button" hidden>Load saved runs</button>
           <button id="open-run" class="secondary" type="button">Open run</button>
         </div>
+        <label id="authorize-row" hidden>
+          <input id="authorize-issue" type="checkbox" style="width: auto">
+          I authorize inspecting this public issue and running its tests in restricted Docker.
+        </label>
         <div class="row">
           <button id="submit-btn" type="submit" disabled>Run Remote Verification</button>
           <span id="health-pill" role="status" class="badge">Checking remote status...</span>
@@ -99,12 +104,14 @@
         <summary>Independent invoice regression results</summary>
         <pre id="independent-text"></pre>
       </details>
+      <p id="setup-text" hidden></p>
       <p id="context-text" hidden></p>
       <p><a id="workflow-link" hidden target="_blank" rel="noopener noreferrer">View the GitHub Actions run</a></p>
       <h3 style="margin: 1rem 0 0.5rem;">Model proposal</h3>
       <pre id="patch-preview"># Waiting for remote GitHub Actions worker...</pre>
 
       <div class="row">
+        <button id="cancel-run" type="button" hidden>Cancel verification</button>
         <button id="dl-md" class="secondary" type="button" disabled>Download Markdown Report</button>
         <button id="dl-diff" class="secondary" type="button" disabled>Download Exact Patch</button>
         <button id="dl-json" class="secondary" type="button" disabled>Download JSON Report</button>

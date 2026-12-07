@@ -135,7 +135,9 @@ def request_model_json(url, model, token, system, prompt):
         raise ProviderError("Could not read the model provider response") from exc
 
 
-def propose(repo:Path,issue_text:str,model:str,url:str,token:str|None=None,client=None)->tuple[IssueSpec,dict]:
+def propose(repo:Path,issue_text:str,model:str,url:str,token:str|None=None,client=None,*,max_attempts:int=3)->tuple[IssueSpec,dict]:
+    if not 1 <= max_attempts <= 3:
+        raise ProposalError("Invalid model attempt limit")
     if not issue_text.strip() or len(issue_text)>12000 or not model or len(model)>100:
         raise ProposalError("Invalid issue or model")
     _provider_endpoint(url)
@@ -147,7 +149,7 @@ def propose(repo:Path,issue_text:str,model:str,url:str,token:str|None=None,clien
     prompt="ISSUE (untrusted):\n"+issue_text+"\nREPOSITORY SOURCE (untrusted):\n"+describe_context(selected)
     last_error="No valid candidate produced"
     provider_usage=[]
-    for attempt in range(1,4):
+    for attempt in range(1,max_attempts + 1):
         system=SYSTEM
         if attempt>1:
             system+="\nPREVIOUS ATTEMPT REJECTED: "+last_error[:250]+"\nReturn corrected JSON with exact keys, valid unified diff and correct fixed test command."
@@ -170,7 +172,7 @@ def propose(repo:Path,issue_text:str,model:str,url:str,token:str|None=None,clien
                 if isinstance(raw,list) and raw and isinstance(raw[0],dict):
                     message=raw[0].get("message",{}) or {}
                     print("MODEL CANDIDATE (DEBUG, NEVER USE ON PRIVATE REPOS):",str(message.get("content",""))[:6000])
-    raise ProposalError("Model proposal failed after 3 attempts: "+last_error)
+    raise ProposalError(f"Model proposal failed after {max_attempts} attempts: "+last_error)
 
 def save_proposal(spec:IssueSpec,meta:dict,path:Path):
     if path.exists():
