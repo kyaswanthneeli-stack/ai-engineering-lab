@@ -1,47 +1,31 @@
-# RepoPilot v2.3.0 release candidate
+# RepoPilot v2.3.0
 
-The candidate adds a supervised two-fixture web runner. It pins the source,
-generates a model reproduction and patch, runs restricted Docker verification,
-and returns the original assertion failure, the original and patched suite
-results, and downloadable evidence. The invoice fixture also requires a
-separate six-test validation of both affected modules. It can make one
-additional source-only model attempt using recorded test failures and
-fixture-specific diagnostic guidance while preserving the generated test. The CLI supports pinned
-public Python issues and a separate, explicitly approved draft PR command.
+RepoPilot verifies proposed Python repairs with a pinned source revision, a failing reproduction, and a passing patched suite in restricted Docker. Reports preserve the original failure, test results, exact diff, and SHA-256 checksums.
 
-Candidate CI artifacts include the wheel, Python source distribution,
-GitHub-hosted source bundle, commit SHA and SHA-256 checksums. The
-[deployment guide](docs/DEPLOYMENT.md) covers installation and
-[the hosted guide](hf_space/README.md) covers troubleshooting.
+## Verified hosted scope
 
-The comparable v2.3 SWE-bench Lite result is **1/12 selected (8.3%)**.
-Seven patches were submitted and evaluated, six remained unresolved, and
-five tasks produced no submission. The hosted fixtures are outside this
-cohort. [Official benchmark record](benchmarks/README.md)
+The [production runner](https://repopilot-cloud-93yw.onrender.com/) supports two controlled issues from this repository and requires an operator token.
 
-Stable promotion requires an authenticated repair through the intended
-production host, matching retained GitHub Actions evidence, and a clean
-installation of the final distribution. The current published stable
-release is [v2.2.0](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/releases/tag/v2.2.0).
+| Fixture | Production verification |
+| --- | --- |
+| Calculator #1 | The one-test baseline passed. The new test failed because division by zero did not raise `ZeroDivisionError`. Both tests passed after the patch. [Worker run](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/actions/runs/47723218749) |
+| Invoice #3 | The one-test baseline passed. Before the patch, rounding and negative-price assertions failed. The patch changed `checkout.py` and `pricing.py`. All five model-suite tests and all seven independent regression tests passed after the patch. [Worker run](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/actions/runs/47723753923) |
 
-## Verified cloud acceptance run
+Both production browser downloads matched their raw worker reports and exact patches. The [production evidence manifest](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/blob/057adb9a066dfd82d62a16551fb91e3998534934/repopilot/evidence/v2.3-render-verification.json) links each saved report, names the pinned source revisions, and records their checksums. These fixture runs did not measure a new general benchmark score.
 
-On December 4, 2026, Chromium submitted issue #3 through the operator UI
-running on GitHub Actions. The worker pinned the original invoice fixture to
-`a5fe9d8ce292d1283ee12dea9e8f950861004e7c`. The first Qwen2.5-Coder 7B
-candidate failed two assertions. The second attempt kept its checkout edit
-and model-generated reproduction while revising the pricing function.
-The final patch changed `checkout.py` and `pricing.py`. Restricted Docker
-recorded a passing one-test baseline, three failing assertions across five
-tests before the patch, and five passing tests afterward. The separately
-authored invoice suite passed all seven tests on the same patch.
+The free Render instance uses ephemeral storage. The same browser tab can keep its run list across a redeploy, while server-side job records can disappear. Download the reports and exact patch before a redeploy, and save the Actions run link to recover the worker artifact while it is retained.
 
-[Browser run and report download](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/actions/runs/47335271400/artifacts/15842190702) ·
-[Dispatched worker](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/actions/runs/47335455199) ·
-[Markdown report](evidence/v2.3-hosted-invoice.md) ·
-[Exact browser JSON](evidence/v2.3-hosted-invoice.json) ·
-[Candidate distribution](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/actions/runs/47335271262/artifacts/15840922950)
+## Install and use the CLI
 
-The downloaded browser report matched the worker result and patch SHA-256.
-The packaged runtime is commit `b9076cf308570e2e201d648540148732d7e1756d`.
-Production hosting remains a separate release gate.
+Use Python 3.11 or newer. Download the wheel and `SHA256SUMS.txt` from the release assets, then run:
+
+```sh
+sha256sum --ignore-missing --check SHA256SUMS.txt
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install ./repopilot-2.3.0-py3-none-any.whl
+python -m repopilot.cli --help
+python -m repopilot.cli doctor
+```
+
+The CLI supports repository indexing and graph inspection, proposals and supervised verification, local reports and dashboards, and pinned runs for supported public Python issues. Model generation requires a configured provider, and local verification requires Docker. Verify and review the evidence before using the separate, explicitly approved draft PR command. See the [CLI guide](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/tree/main/repopilot) and [deployment guide](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/blob/main/repopilot/docs/DEPLOYMENT.md).
