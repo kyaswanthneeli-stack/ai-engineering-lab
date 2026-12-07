@@ -1,0 +1,47 @@
+{
+  "url": "https://repopilot-cloud-93yw.onrender.com",
+  "deployed_commit": "ffe8dbccbcf8721cbc0158b3b48d1829148dfa9c",
+  "issue_number": 3,
+  "workflow_run_id": 47723753923,
+  "job_id": "3e6a75874ad2481e",
+  "base_sha": "a5fe9d8ce292d1283ee12dea9e8f950861004e7c",
+  "worker_head_sha": "ffe8dbccbcf8721cbc0158b3b48d1829148dfa9c",
+  "worker_head_branch": "main",
+  "worker_artifact_id": 16018374604,
+  "worker_archive_sha256": "8fbbcfc5fde2b2179e2cc21186025e82eef42171a6cfb6d66a1aa3ab5f845b3b",
+  "worker_report_sha256": "3c96871ba556f9f053b4e90f5ac38cd44b06dddc98cf5eb26b782bf748f3891a",
+  "patch_sha256": "77c7fc82aa12dfc447485cf2348fa7126f04223b9af0552ae57a17031f540060",
+  "browser_json_sha256": "c38d5bb388c4d896f0276aeb857f71ac8c76271074ae7f3715d3cf0439315d0c",
+  "browser_markdown_sha256": "ca7097310ca44c228df3db345e34c7dfc5ea51ec04b88813875088720c79c113",
+  "evidence_files": {
+    "report": "v2.3-render-browser.json",
+    "markdown": "v2.3-render-browser.md",
+    "raw_worker": "v2.3-render-invoice-worker.json",
+    "patch_base64": "v2.3-render-invoice.patch.b64"
+  },
+  "calculator": {
+    "issue_number": 1,
+    "workflow_run_id": 47723218749,
+    "job_id": "b3f180c31d014f83",
+    "base_sha": "ffe8dbccbcf8721cbc0158b3b48d1829148dfa9c",
+    "worker_head_sha": "ffe8dbccbcf8721cbc0158b3b48d1829148dfa9c",
+    "worker_head_branch": "main",
+    "worker_artifact_id": 16018740358,
+    "worker_archive_sha256": "4f96850146153fd14280ec48b579319b82254ba745ad5868f18b167644b6b576",
+    "worker_report_sha256": "8ddb56650fb7b03bf5ca1401229dcb26af26e547a5aa280f74ba9f59b5099b18",
+    "patch_sha256": "92663a15eb52479a3da8b7b111a926e23f6e51a294b4d2072f6da8c7d53e0b5d",
+    "browser_json_sha256": "713752698dd917a91c11c3a64e93fa52c2902a4414a30aaed6219a0701cceecd",
+    "browser_markdown_sha256": "909f120cab87216ed16e7c9fc3d58a7f56b50f315ae34fd9716ea052b2510ad4",
+    "evidence_files": {
+      "report": "v2.3-render-calculator-browser.json",
+      "markdown": "v2.3-render-calculator-browser.md",
+      "raw_worker": "v2.3-render-calculator-worker.json",
+      "patch_base64": "v2.3-render-calculator.patch.b64"
+    }
+  },
+  "https_checks": {
+    "health": 200,
+    "unauthenticated_submission": 401
+  },
+  "retention": "The same browser tab retained its run list after redeploy. The previous server-side job record could no longer be opened on this free service."
+}

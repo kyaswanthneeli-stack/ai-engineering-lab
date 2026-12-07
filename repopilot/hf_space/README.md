@@ -58,7 +58,11 @@ the same browser tab after a reload. Enter the operator token again.
 The recent 100 jobs are saved in SQLite. Set `REPOPILOT_STATE_DIR` to a
 writable persistent mount for state across container replacements. An
 interrupted app can reconnect to dispatched jobs when the state survives.
-Free hosts can discard local state when they replace the container. GitHub
+On the current free Render service, the same browser tab kept its run list
+after redeploy, but the replaced container's SQLite job record could no
+longer be opened. Download the report and exact patch before redeploying.
+For a run that reached GitHub Actions, retain its run link so you can recover
+the worker artifact independently of the web service. GitHub
 Actions artifacts are retained for 90 days under the repository's retention
 policy. Download a copy for longer-term retention. These runs use public
 fixtures, and their GitHub Actions artifacts are public.
