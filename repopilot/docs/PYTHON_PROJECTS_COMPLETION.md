@@ -65,3 +65,17 @@ The [first three pinned attempts](https://github.com/kyaswanthneeli-stack/ai-eng
 | [sniffio #51](https://github.com/python-trio/sniffio/issues/51) | `6996e05d9b9debe32f42f709c8041e744f850478` | Unsupported test layout. No tests or patch attempted. |
 
 The next pass supplies the previous rejection to the model and uses Qwen2.5-Coder 7B on the same free runner. The thread ceiling remains in place. An external repair is counted only when all three test stages pass the evidence gate.
+
+## Second public pass and verified checklist
+
+The [second public attempt archive](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/actions/runs/47728415744/artifacts/16020064506) ran on `97b88cd1afd8b279d97d70c994c312ab17841087` with Qwen2.5-Coder 7B. Its SHA-256 was `ee17a88c3a60335fcb88ca18c2a8f5c7e8de1a83d2e1136bf1c07bcd07e4ddda`. The same commits were used for both passes.
+
+| Issue | Second-pass result |
+| --- | --- |
+| more-itertools #1380 | Baseline ran 940 tests and failed. The report identifies the sandbox thread ceiling. |
+| uritemplate #169 | All 39 baseline tests passed. The configured model provider returned an error during proposal generation. The run did not obtain a proposal or reproduce the issue. |
+| sniffio #51 | Rejected at static inspection for unsupported test layout. |
+
+**Verified:** 392 local Python tests, 13 acceptance tests with Chromium, and 17 JavaScript tests. The [regular CI run](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/actions/runs/47728415755) passed. The [development runner](https://github.com/kyaswanthneeli-stack/ai-engineering-lab/actions/runs/47728415744) passed a controlled two-file operator repair in restricted Docker, the admission and cancellation checks, and reopening the report after restart. A separate mobile Chromium smoke test exercised authorization, completion, the JSON download and saved history on the controlled case.
+
+**Blocked:** No verified external repair in these six target invocations across three repositories. No new benchmark was run. Broader test framework and dependency support, thread-heavy suites within the current resource profile, and model-provider reliability remain open. The present model report does not distinguish the provider's exact failure in the second uritemplate pass. Durable storage is available on the operator host. The public free Render demo still has ephemeral storage.
