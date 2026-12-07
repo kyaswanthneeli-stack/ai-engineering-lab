@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 import urllib.parse
@@ -9,6 +10,7 @@ from .context_select import ranked_source_context, describe_context
 from .patches import git_apply, validate_repair_targets
 from .inference_resilience import build_safe_opener
 from .edit_plan import canonical_patch, EditPlanError
+from .security import redact_secrets
 from .spec import IssueSpec
 from dataclasses import replace
 from .patch_repair import reconstruct_single_hunk,PatchRepairError
@@ -115,24 +117,51 @@ def request_model_json(url, model, token, system, prompt):
     body=json.dumps({"model":model,"temperature":0,"stream":False,"max_tokens":token_limit,
       "messages":[{"role":"system","content":system},{"role":"user","content":prompt}],
       "response_format":{"type":"json_object"}}).encode()
-    opener=build_safe_opener(allow_env_proxy=remote)
+    return request_provider(endpoint, body, headers, provider_timeout, allow_env_proxy=remote, token=token)
+
+
+def request_provider(endpoint, body, headers, timeout, *, allow_env_proxy=False, token=None):
+    """Report bounded transport diagnostics without retaining request data or credentials."""
+    opener = build_safe_opener(allow_env_proxy=allow_env_proxy)
+    req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
     try:
-        with opener.open(urllib.request.Request(endpoint,data=body,headers=headers,method="POST"),timeout=provider_timeout) as response:
-            if response.status!=200:
-                raise ProviderError("Provider returned non-200")
-            raw=response.read(1000001)
-            if len(raw)>1000000:
+        with opener.open(req, timeout=timeout) as response:
+            if response.status != 200:
+                raise ProviderError(f"Model provider returned HTTP {response.status}")
+            raw = response.read(1_000_001)
+            if len(raw) > 1_000_000:
                 raise ProviderError("Provider reply exceeded size limit")
             return json.loads(raw)
     except urllib.error.HTTPError as exc:
-        exc.close()
-        raise ProviderError(f"Model provider returned HTTP {exc.code}") from exc
-    except TimeoutError as exc:
-        raise ProviderError(f"Model provider did not respond within {provider_timeout}s") from exc
-    except ProviderError:
-        raise
-    except (OSError, RuntimeError, ValueError) as exc:
-        raise ProviderError("Could not read the model provider response") from exc
+        try:
+            decoded = json.loads(exc.read(8192))
+            detail = decoded.get("error") if isinstance(decoded, dict) else None
+            if isinstance(detail, dict):
+                detail = detail.get("message")
+        except (ValueError, OSError):
+            detail = None
+        finally:
+            exc.close()
+        message = f"Model provider returned HTTP {exc.code}"
+        if isinstance(detail, str):
+            if token:
+                detail = detail.replace(token, "[REDACTED_PROVIDER_TOKEN]")
+            detail = re.sub(r"https?://[^\s]+", "[REDACTED_URL]", redact_secrets(detail))
+            message += ": " + " ".join(detail.split())[:240]
+        raise ProviderError(message) from None
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        if isinstance(reason, TimeoutError):
+            raise ProviderError(f"Model provider timed out after {timeout}s") from None
+        error_number = getattr(reason, "errno", None)
+        suffix = f", errno {error_number}" if type(error_number) is int else ""
+        raise ProviderError(f"Model provider transport failed ({type(reason).__name__}{suffix})") from None
+    except TimeoutError:
+        raise ProviderError(f"Model provider timed out after {timeout}s") from None
+    except json.JSONDecodeError:
+        raise ProviderError("Model provider returned invalid response JSON") from None
+    except (OSError, RuntimeError) as exc:
+        raise ProviderError(f"Model provider response failed ({type(exc).__name__})") from None
 
 
 def propose(repo:Path,issue_text:str,model:str,url:str,token:str|None=None,client=None,*,max_attempts:int=3)->tuple[IssueSpec,dict]:

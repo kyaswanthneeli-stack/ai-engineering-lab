@@ -193,7 +193,7 @@ class OperatorRunner:
                 if (baseline.exit_code or baseline.timed_out
                         or not re.search(r"(?m)^Ran [1-9][0-9]* tests? in ", baseline.output)):
                     if "can't start new thread" in baseline.output:
-                        raise SetupError("Original suite exceeded the restricted Docker thread budget (64 processes/threads). The patch was not attempted.")
+                        raise SetupError("Original suite could not start required threads under restricted Docker (64 process/thread ceiling). The patch was not attempted.")
                     raise SetupError("Original suite did not pass with discovered tests. Review baseline output for dependencies, runtime or discovery issues.")
                 feedback, seen = "", set()
                 evidence_failure = False
@@ -226,8 +226,10 @@ class OperatorRunner:
                         update(stage=stage, progress=60 if number == 1 else 85)
                         verification_path = root / f"attempt-{number}.json"
                         verification = execute(source, spec, verification_path, runner=test)
-                    except ProviderError:
-                        raise
+                    except ProviderError as exc:
+                        attempt.update(error=redact_secrets(str(exc))[:350], failure_category="provider")
+                        report.update(failed_stage=stage, failure_category="provider", error=attempt["error"])
+                        break
                     except (ProposalError, VerificationError) as exc:
                         attempt["error"] = str(exc)[:350]
                         if isinstance(exc, VerificationError) and verification_path.is_file():

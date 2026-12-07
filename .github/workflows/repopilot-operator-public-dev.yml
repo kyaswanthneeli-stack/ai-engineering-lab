@@ -13,13 +13,22 @@ permissions:
 jobs:
   public-operator:
     if: github.repository == 'kyaswanthneeli-stack/ai-engineering-lab' && github.ref == 'refs/heads/development/repopilot-python-projects'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - transport: legacy
+            model: qwen2.5-coder:7b
+          - transport: structured
+            model: qwen2.5-coder:3b
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     defaults:
       run:
         working-directory: repopilot
     env:
-      REPOPILOT_MODEL: qwen2.5-coder:7b
+      OLLAMA_TRANSPORT: ${{ matrix.transport }}
+      REPOPILOT_MODEL: ${{ matrix.model }}
       REPOPILOT_BASE_URL: http://127.0.0.1:11434/v1
       REPOPILOT_PROPOSAL_TIMEOUT: 270
       REPOPILOT_PROPOSAL_MAX_TOKENS: 2300
@@ -43,12 +52,12 @@ jobs:
           docker run --detach --name repopilot-operator-model -p 127.0.0.1:11434:11434 ollama/ollama:latest
           curl --retry 30 --retry-all-errors --retry-delay 2 --max-time 5 -fsS http://127.0.0.1:11434/api/tags >/dev/null
           docker exec repopilot-operator-model ollama pull "$REPOPILOT_MODEL"
-      - name: Attempt each authorized issue with no publication credentials
-        run: python ci/operator_public_evidence.py --output .runs/operator-public
+      - name: Qualify the pinned issue and attempt a fresh model repair
+        run: python ci/qualify_external_repair.py --transport "$OLLAMA_TRANSPORT" --output .runs/operator-public
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: operator-public-evidence
+          name: operator-external-${{ matrix.transport }}
           path: repopilot/.runs/operator-public/
           if-no-files-found: warn
       - name: Remove model container
